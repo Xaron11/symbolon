@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-24
+- **Updated:** 2026-11-29: decision 5 describes the thread default the code uses
 
 ## Context
 
@@ -36,7 +37,7 @@ M1 implements local scanning: hashing, paths, the SQLite catalog, `Scanner`, inc
 2. Walk the location (no file reads) and upsert entries in batched transactions. An entry whose kind, size and mtime are unchanged (mtime within a configurable tolerance) keeps its digests; otherwise they are cleared.
 3. If the walk completed, delete entries the scan did not see.
 4. Policy `eager`: compute full digests for every file without one. Policy `lazy`: hash nothing during the scan; comparisons hash what they need (M2).
-5. Hash workers send results to the single writer, which commits them in batches. Hash parallelism is capped per device class (default 2 for removable or slow media, ADR-0003), overridable.
+5. Hash workers send results to the single writer, which commits them in batches. Hash parallelism defaults to the number of CPUs, at most 4, for every local location, and is overridable (`ScanOptions::threads`). The planned cap per device class was not built; phones use the agent's own default ([ADR-0018](0018-phone-hashing-threads.md)).
 6. Mark the scan `completed` (or `cancelled` / `failed`) with its counters.
 
 Events go over a bounded `crossbeam-channel` (back-pressure instead of unbounded memory): `Started`, `Progress` (throttled), `Warning`, `Finished`, plus per-file `FileDiscovered` / `FileHashed` only when requested, since a 200k-file scan would otherwise flood clients. Cancel and pause are flags checked between files. Everything committed before a cancel, crash or unplug stays valid, so the next scan reuses it: resuming is simply scanning again.
