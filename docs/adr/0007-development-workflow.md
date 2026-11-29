@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-24
-- **Updated:** 2026-11-29: milestones after M8, releases stay 0.x, mutation testing scheduled
+- **Updated:** 2026-11-29: milestones after M8, releases are currently 0.x, mutation testing scheduled
 
 ## Context
 
@@ -41,7 +41,7 @@ After M0 the project needs a workflow that scales past a single bootstrap sessio
 
 ### Versioning and releases
 
-- One SemVer version for all crates and `ui/package.json` (`[workspace.package] version`). Releases stay `0.x` ([ADR-0027](0027-project-direction.md)); breaking changes bump the minor version (git-cliff `[bump]`). Each milestone ends with a minor release (M0 → `v0.1.0`, M1 → `v0.2.0`, …); fixes are patch releases. The catalog schema version is independent (docs/schema.md).
+- One SemVer version for all crates and `ui/package.json` (`[workspace.package] version`). Releases are currently `0.x` ([ADR-0027](0027-project-direction.md)); breaking changes bump the minor version (git-cliff `[bump]`). Each milestone ends with a minor release (M0 → `v0.1.0`, M1 → `v0.2.0`, …); fixes are patch releases. The catalog schema version is independent (docs/schema.md).
 - `just release [version]` on an up-to-date `main`: computes the next version from commits, bumps versions and `CHANGELOG.md`, opens the PR `chore(release): vX.Y.Z`.
 - After merge, `just tag` creates an SSH-signed annotated tag on the release commit and pushes it.
 - `release.yml` verifies the tag signature against `.github/allowed_signers` **read from `main`**, checks that the tag is on `main` and matches the workspace version, builds the CLI (Linux, Windows) and the Android agent, publishes `SHA256SUMS` and git-cliff notes linking the source tag. `0.x` releases are marked pre-release.

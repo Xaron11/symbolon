@@ -10,7 +10,7 @@ The specification was written for a first version: its non-goals (§2) rule out 
 ## Decision
 
 1. **Audience.** People with many devices and drives who want to always know what they have and not lose files by accident: data hoarders, backups, home labs. Symbolon is a power-user tool that stays simple to install and free of bloat.
-2. **Releases stay 0.x pre-releases.** No 1.0 is planned. What may change between minor versions (the core API, the catalog, exports, CLI output) is settled by its own ADR ([#192](https://github.com/Xaron11/symbolon/issues/192)).
+2. **Releases are 0.x pre-releases for now.** No 1.0 is planned yet. What may change between minor versions (the core API, the catalog, exports, CLI output) is settled by its own ADR ([#192](https://github.com/Xaron11/symbolon/issues/192)).
 3. **Three products from one workspace:** the CLI, the desktop app, and `symbolon-core` as a library for other applications. The core's public API is designed for outside users, documented, checked for semver breaks in CI and published to crates.io (M9).
 4. **Platforms.** Linux and Windows are first-class; Windows reaches that in M8. Android is supported as a scanned device. macOS stays possible (no Unix-only assumptions outside platform modules) but is not planned.
 5. **More sources** beyond local mounts and ADB: SSH, SMB, SFTP, WebDAV (Nextcloud), Immich, MTP. Each one gets its own ADR that starts from where hashing happens:

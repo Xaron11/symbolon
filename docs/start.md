@@ -277,7 +277,7 @@ _Done when:_ fault-injection tests (kill mid-copy, wrong drive, stale entry) nev
 
 **M8. Reports and polish.** HTML report, full Windows support with tests in CI and a signed installer, docs and the roadmap, benchmark results in `docs/`. Shell completions and man pages shipped in M3.
 
-Milestones after M8 (M9 library and distribution, M10 Android writes, M11 integrity checks, M12 remote sources, M13 more clients) are set by [ADR-0027](adr/0027-project-direction.md). Releases stay `0.x` pre-releases.
+Milestones after M8 (M9 library and distribution, M10 Android writes, M11 integrity checks, M12 remote sources, M13 more clients) are set by [ADR-0027](adr/0027-project-direction.md). Releases are currently `0.x` pre-releases.
 
 ## 14. How to work
 

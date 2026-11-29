@@ -1,6 +1,6 @@
 # Roadmap
 
-Symbolon is for people with many devices and drives who want to always know what they have and not lose files by accident: data hoarders, backups, home labs. It stays a power-user tool that is simple to install, and every release is a `0.x` pre-release.
+Symbolon is for people with many devices and drives who want to always know what they have and not lose files by accident: data hoarders, backups, home labs. It stays a power-user tool that is simple to install. Symbolon is currently a pre-release: versions are `0.x`, and the catalog, exports and interfaces can still change between them.
 
 Where it is going:
 
