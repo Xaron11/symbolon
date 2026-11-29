@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-24
 - **Amended by:** [0014](0014-imports-and-local-locations.md): a location scanned on this computer is never replaced without a choice
+- **Updated:** 2026-11-29: compressed exports scheduled for M9
 
 ## Context
 
@@ -36,4 +37,4 @@ In the CLI, an ambiguous case without a resolving flag is an error with a clear 
 ## Consequences
 
 - Import is deterministic and scriptable; every destructive outcome needs a flag or a click.
-- A `.symbolon.zst` variant can wrap the same file later without changing this policy.
+- A `.symbolon.zst` variant can wrap the same file without changing this policy; it is planned for M9 ([#197](https://github.com/Xaron11/symbolon/issues/197)).

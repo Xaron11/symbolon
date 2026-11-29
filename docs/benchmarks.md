@@ -83,7 +83,7 @@ On phones and USB sticks, storage throughput dominates instead; see the next sec
 
 ## Phones over ADB (M5, 2026-11-25)
 
-Hashing runs on the phone (the agent, [ADR-0017](adr/0017-android-over-adb.md)); only the index crosses USB. Phones connected over USB to the M1 machine, release builds. Details per device, warnings and the fallback are in [ADR-0003](adr/0003-android-agent-musl-spike.md#m5-results-on-real-phones-2026-11-25).
+Hashing runs on the phone (the agent, [ADR-0017](adr/0017-android-over-adb.md)); only the index crosses USB. Phones connected over USB to the M1 machine, release builds. Details per device, warnings and the fallback are in [ADR-0003](adr/0003-android-agent-musl.md#m5-scanner-on-real-phones-2026-11-25).
 
 | Scan                                                   | Galaxy A54        | Pixel 10                       |
 | ------------------------------------------------------ | ----------------- | ------------------------------ |

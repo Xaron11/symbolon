@@ -2,10 +2,11 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-25
+- **Updated:** 2026-11-29: thread count per ADR-0018, the agent pattern reused for SSH
 
 ## Context
 
-Spec §6 sets the goal: hash on the phone and transfer only the index. ADR-0003 settles the agent itself, a static `aarch64-unknown-linux-musl` binary run through `adb exec-out` with two hashing threads, and the rules for a `sha256sum` fallback. Several things are still open:
+Spec §6 sets the goal: hash on the phone and transfer only the index. ADR-0003 settles the agent itself, a static `aarch64-unknown-linux-musl` binary run through `adb exec-out` (with four hashing threads since [ADR-0018](0018-phone-hashing-threads.md)), and the rules for a `sha256sum` fallback. Several things are still open:
 
 - how core talks to `adb`;
 - what the agent and the host say to each other;
@@ -59,3 +60,4 @@ Release archives ship the agent next to the CLI. Without an agent, the host uses
 - Locations scanned through the fallback can only be compared with SHA-256 locations (spec §5.3). The CLI suggests `--algo sha256` when it falls back.
 - Each scan or comparison round pushes the agent once, about 1 MB, and removes it afterwards.
 - Schema v3 needs a migration and a fixture test (`docs/schema.md`).
+- The same pattern (push the agent, stream the index, remove the agent) is the first remote source after ADB: SSH in M12 ([ADR-0027](0027-project-direction.md)). Writes to phones follow in M10.

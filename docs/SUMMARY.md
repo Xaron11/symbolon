@@ -11,6 +11,7 @@
 # Design
 
 - [Specification](start.md)
+- [Roadmap](roadmap.md)
 - [Architecture](architecture.md)
 - [Catalog schema](schema.md)
 - [Design system](design/index.md)
@@ -61,7 +62,7 @@
   - [Template](adr/0000-template.md)
   - [0001 Stack and layout](adr/0001-stack-and-layout.md)
   - [0002 Nix and cross-compilation](adr/0002-nix-and-cross-compilation.md)
-  - [0003 Android agent spike](adr/0003-android-agent-musl-spike.md)
+  - [0003 Android agent: static musl binary](adr/0003-android-agent-musl.md)
   - [0004 Raw path encoding](adr/0004-raw-path-encoding.md)
   - [0005 Export format and import conflicts](adr/0005-export-format-and-import-conflicts.md)
   - [0006 Core feature gates](adr/0006-core-feature-gates.md)
@@ -85,6 +86,7 @@
   - [0024 The app–core bridge](adr/0024-app-core-bridge.md)
   - [0025 A debug-only bridge for agents to see the app](adr/0025-agent-inspection-bridge.md)
   - [0026 Shipping the desktop app](adr/0026-desktop-app-distribution.md)
+  - [0027 Project direction after M8](adr/0027-project-direction.md)
 
 # Development
 

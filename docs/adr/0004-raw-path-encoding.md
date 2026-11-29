@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-24
+- **Updated:** 2026-11-29: Windows support scheduled for M8
 
 ## Context
 
@@ -22,4 +23,4 @@ The catalog stores `rel_path_raw BLOB` (never lossy) and a normalized `path_key 
 
 - Comparing a Windows location with a Linux location works for all valid-Unicode names; names that are not valid Unicode can only match a location from the same platform family, which is correct.
 - The encoder/decoder lives in `pathkey`, is pure and gets property tests (round-trip, injectivity of the escape).
-- Windows support stays a later milestone, but nothing in the schema assumes Unix.
+- Windows support (the `wtf8` walker, path keys and tests on Windows) is scheduled for M8 ([#185](https://github.com/Xaron11/symbolon/issues/185)); nothing in the schema assumes Unix.

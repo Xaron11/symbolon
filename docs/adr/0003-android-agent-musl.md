@@ -1,15 +1,37 @@
-# 0003. Android agent: static musl binary (spike result)
+# 0003. Android agent: static musl binary
 
 - **Status:** Accepted; decision 3 superseded by [0018](0018-phone-hashing-threads.md)
 - **Date:** 2026-11-24
+- **Updated:** 2026-11-29: decision first, the spike and M5 measurements moved to [Evidence](#evidence)
 
 ## Context
 
 Spec §6 prefers pushing a static `aarch64-unknown-linux-musl` scanner over ADB and running it via `adb exec-out`, with a switch to `aarch64-linux-android` (NDK) if musl misbehaves on real devices, and a `find` + `sha256sum` fallback. The scanner must work across devices, not only the test phone (for example Pixel 10 with Tensor G5 and optional 16 KiB pages).
 
-The spike ran the PoC `symbolon-agent` (BLAKE3 with NEON, `rayon`, `mimalloc`, `release-agent` profile, 845 KB stripped) built with `cargo-zigbuild` (ADR-0002).
+Before M5, a throwaway agent (BLAKE3 with NEON, `rayon`, `mimalloc`, `release-agent` profile, 845 KB stripped, built with `cargo-zigbuild` per ADR-0002) was run on a Galaxy A54 to check that a musl binary works on Android at all. Its results and those of the M5 scanner are under [Evidence](#evidence). Nothing specific to musl came up: no NDK needed, no user or DNS lookups involved, `/proc` access fine, and SELinux allows exec from `/data/local/tmp` for the shell domain.
 
-## Spike results (Samsung Galaxy A54, SM-A546B)
+## Decision
+
+1. **Keep the static musl agent** (`aarch64-unknown-linux-musl`, built with zig) as the primary Android path. No NDK.
+2. **Portability requirements** for every agent build, checked by `just check-agent` in CI and the release workflow:
+   - fully static, no `PT_INTERP`;
+   - `LOAD` segment alignment ≥ 16 KiB (currently 64 KiB), so it runs on 16 KiB-page kernels (Pixel 8 and later in 16 KB mode, future devices);
+   - baseline `aarch64` only (NEON is baseline); no CPU feature assumptions beyond ARMv8.0.
+3. ~~**I/O parallelism on Android defaults to 2 hashing threads.**~~ Superseded by [ADR-0018](0018-phone-hashing-threads.md): four threads, overridable.
+4. **The `sha256sum` fallback must not trust toybox's exit status.** It hashes each file as `cat -- "$f" | sha256sum` with `set -o pipefail` (mksh supports it; verified to report the EIO), or an equivalent that detects short reads. A file whose read fails is a warning, never a hash.
+5. The agent walks `/sdcard` (FUSE). `/data/media/0` is not readable by the shell user. Paths under `Android/data` and `Android/obb` may be denied per package and are reported as warnings.
+
+## Consequences
+
+- Spec §5.4 is confirmed in practice: per-file errors exist on real phones (failing flash or FUSE), so warnings per entry are required, not optional.
+- The fallback is 4 to 25 times slower than the agent: it starts processes per file and hashes SHA-256 in toybox, so it suits small folders or phones the agent cannot run on.
+- The zig linker's `ignoring deprecated linker optimization setting "1"` message is silenced with `-A linker_messages` in `just build-agent`.
+- Still not verified: a kernel in 16 KiB page mode (the release workflow checks the segment alignment instead), MTE-enabled builds, Android 10 or older, and a phone where `/data/local/tmp` is `noexec`. `just android-probe` checks a new device; if exec from `/data/local/tmp` is blocked, the fallback applies.
+- The agent pattern (push a static binary, stream an index, remove it afterwards) is meant to carry over to other devices that can run it, such as hosts reached over SSH ([ADR-0027](0027-project-direction.md)).
+
+## Evidence
+
+### Spike on a Galaxy A54 (SM-A546B), 2026-11-24
 
 Device: Android 16 (SDK 36), kernel 5.15 (android13 GKI), 8 cores, 4 KiB pages, SELinux enforcing, toybox 0.8.12. `/sdcard` is FUSE (`/storage/emulated`, `noexec`).
 
@@ -24,27 +46,7 @@ Device: Android 16 (SDK 36), kernel 5.15 (android13 GKI), 8 cores, 4 KiB pages, 
 | Unreadable file (EIO at ≈119 MB of a 143 MB video)                      | Agent: per-file `warning`, scan continues. **toybox `sha256sum`: prints a hash of the truncated content and exits 0.** |
 | Cleanup                                                                 | Binary removed after the run (`trap … rm`).                                                                            |
 
-No issues specific to musl: no NDK needed, no user/DNS lookups involved, `/proc` access fine, SELinux allows exec from `/data/local/tmp` for the shell domain.
-
-## Decision
-
-1. **Keep the static musl agent** (`aarch64-unknown-linux-musl`, built with zig) as the primary Android path. No NDK.
-2. **Portability requirements** for every agent build, checked in CI or the release workflow from M5:
-   - fully static, no `PT_INTERP`;
-   - `LOAD` segment alignment ≥ 16 KiB (currently 64 KiB), so it runs on 16 KiB-page kernels (Pixel 8 and later in 16 KB mode, future devices);
-   - baseline `aarch64` only (NEON is baseline); no CPU feature assumptions beyond ARMv8.0.
-3. **I/O parallelism on Android defaults to 2 hashing threads.** Hashing through FUSE is I/O-bound, and more threads were slower. Keep it user-overridable, and measure again on other devices. _(Superseded by [ADR-0018](0018-phone-hashing-threads.md): four threads.)_
-4. **The `sha256sum` fallback must not trust toybox's exit status.** It hashes each file as `cat -- "$f" | sha256sum` with `set -o pipefail` (mksh supports it; verified to report the EIO), or an equivalent that detects short reads. A file whose read fails is a warning, never a hash.
-5. The agent walks `/sdcard` (FUSE). `/data/media/0` is not readable by the shell user. Paths under `Android/data` and `Android/obb` may be denied per package and are reported as warnings.
-
-## Consequences
-
-- Spec §5.4 is confirmed in practice: per-file errors exist on real phones (failing flash or FUSE), so warnings per entry are required, not optional.
-- Not yet verified on: a Pixel (Tensor, 16 KiB page mode, MTE-enabled builds), Android ≤ 10, or devices with `noexec` on `/data/local/tmp`. Run `just android-probe` on a Pixel before closing M5; if exec from `/data/local/tmp` is blocked, the fallback path applies.
-- The zig linker prints `ignoring deprecated linker optimization setting "1"`, which surfaces as a `linker_messages` warning. It is harmless; silence it when M5 sets the final agent linker flags.
-- Measured throughput (~190–240 MiB/s over FUSE) puts a full 100 GB phone at roughly 7–9 minutes, bounded by storage speed. Re-measure on the real M5 scanner.
-
-## M5 results on real phones (2026-11-25)
+### M5 scanner on real phones, 2026-11-25
 
 The M5 scanner (`AdbSource`, the agent built on core, the toybox fallback) was run through the CLI on both phones over USB. Every scan only read the phone, and nothing was left in `/data/local/tmp` afterwards.
 
@@ -62,8 +64,4 @@ The M5 scanner (`AdbSource`, the agent built on core, the toybox fallback) was r
 | Whole `/sdcard` with the agent, BLAKE3, 2 threads | —                         | 17,183 files, 32.4 GiB hashed in 80.5 s            |
 | Whole `/sdcard` with the agent, BLAKE3, 4 threads | —                         | 17,183 files, 32.4 GiB hashed in 51.6 s            |
 
-The thread count was measured again on the Pixel; the result is [ADR-0018](0018-phone-hashing-threads.md).
-
-The Pixel reports 97 GB in use, but the shell user sees only 32.5 GiB of it as files under `/sdcard`. The rest is app data outside the shell user's reach. A scan of the 100 GB the milestone names could not be run; at the measured rate of about 640 MiB/s for the whole scan it would take about two and a half minutes, bounded by the phone's storage.
-
-Still not verified: a kernel in 16 KiB page mode (the Pixel ran a 4 KiB kernel; the release workflow still checks the agent's segment alignment), MTE-enabled builds, Android 10 or older, and a phone where `/data/local/tmp` is `noexec`. On the Pixel the fallback is about 25 times slower than the agent: it starts processes per file and hashes SHA-256 in toybox, so it suits small folders or phones the agent cannot run on.
+The thread count was measured again on the Pixel; the result is [ADR-0018](0018-phone-hashing-threads.md). Throughput against the milestone target is summarized in [Benchmarks](../benchmarks.md#phones-over-adb-m5-2026-11-25).

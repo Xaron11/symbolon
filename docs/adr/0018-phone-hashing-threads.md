@@ -5,7 +5,7 @@
 
 ## Context
 
-[ADR-0003](0003-android-agent-musl-spike.md) decision 3 set the agent's default to two hashing threads, because more threads were slower on the Galaxy A54 and hashing through FUSE looked I/O-bound. It asked to measure again on other devices.
+[ADR-0003](0003-android-agent-musl.md) decision 3 set the agent's default to two hashing threads, because more threads were slower on the Galaxy A54 and hashing through FUSE looked I/O-bound. It asked to measure again on other devices.
 
 The M5 tests on a Pixel 10 (Tensor G5) gave the opposite result. BLAKE3 over `/sdcard/DCIM` (11,728 files, 25.6 GiB), with the agent run directly, timed over USB:
 

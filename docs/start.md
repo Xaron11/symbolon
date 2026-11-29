@@ -26,12 +26,12 @@ Differentiators over existing tools (czkawka, jdupes, FreeFileSync, rclone check
 
 Typical scale: up to ~100 GB per location, 20k–200k files, mostly documents, images, videos. Design for 1M+ files without falling over.
 
-## 2. Non-goals (v1)
+## 2. Non-goals
 
-- Dedicated Android app (keep the core mobile-ready, do not build it).
-- Cloud remotes (S3, R2, etc.), network shares beyond what the OS mounts.
+- Cloud object storage (S3, R2, etc.).
 - Bidirectional sync semantics (conflict resolution, merge). Write operations are explicit, user-reviewed actions, not continuous sync.
-- Byte-for-byte verification of hash-equal files (optional later flag).
+
+The first version also left out an Android app, network sources beyond what the OS mounts, and byte-for-byte verification of hash-equal files. [ADR-0027](adr/0027-project-direction.md) plans them: network sources in M12, an Android companion in M13, byte-for-byte verification in M11.
 
 ## 3. Decisions already made
 
@@ -49,7 +49,7 @@ Typical scale: up to ~100 GB per location, 20k–200k files, mostly documents, i
 | ADB             | Spawn system `adb` behind an `AndroidTransport` trait; `adb_client` crate can be a later alternative implementation                                                                                                                                                                                                           |
 | Path matching   | Relative to location root; optional case-insensitive and Unicode-NFC-normalized key; raw bytes always preserved                                                                                                                                                                                                               |
 | Write ops       | Read-only first. Writes are plan → review → execute, with quarantine instead of delete, post-copy hash verification, and a journal                                                                                                                                                                                            |
-| Platforms       | Linux + Android first-class. Windows must not be made impossible (no Unix-only assumptions outside platform modules); full Windows support is a later milestone                                                                                                                                                               |
+| Platforms       | Linux + Android first-class. Windows is first-class from M8 ([ADR-0027](adr/0027-project-direction.md)); no Unix-only assumptions outside platform modules                                                                                                                                                                    |
 | License         | `MIT OR Apache-2.0`, at the user's option, the Rust ecosystem default ([ADR-0020](adr/0020-mit-or-apache-license.md); releases up to v0.7.0 were `GPL-3.0-or-later`). Enforce the dependency license policy with `cargo-deny`. No DCO and no CLA: contributions are accepted under the same dual license (inbound = outbound) |
 | Nix             | `flake.nix` with `devShell`, `.envrc` (`use flake`), and a package output for the CLI                                                                                                                                                                                                                                         |
 | Repo            | Private GitHub repo under `Xaron11`, structured so it can become public (no secrets, no hardcoded personal paths)                                                                                                                                                                                                             |
@@ -272,10 +272,12 @@ _Done when:_ a real phone location can be scanned without copying files, scannin
 **M6. GUI.** Tauri app with Locations, Scan progress (browse while scanning), Compare dashboard with charts, expandable tree/list.
 _Done when:_ GUI can run the full read-only workflow on Linux; large result sets stay smooth (virtualized, paginated).
 
-**M7. Safe write operations.** Action plan, review UI, executor with quarantine, post-copy verification, journal, resume.
+**M7. Safe write operations.** Local writes only; Android writes are M10. Action plan, review UI, executor with quarantine, post-copy verification, journal, resume.
 _Done when:_ fault-injection tests (kill mid-copy, wrong drive, stale entry) never lose or corrupt data and the journal recovers cleanly.
 
-**M8. Reports and polish.** HTML report, shell completions, Windows build in CI, docs, benchmark results in `docs/`.
+**M8. Reports and polish.** HTML report, full Windows support with tests in CI and a signed installer, docs and the roadmap, benchmark results in `docs/`. Shell completions and man pages shipped in M3.
+
+Milestones after M8 (M9 library and distribution, M10 Android writes, M11 integrity checks, M12 remote sources, M13 more clients) are set by [ADR-0027](adr/0027-project-direction.md). Releases stay `0.x` pre-releases.
 
 ## 14. How to work
 

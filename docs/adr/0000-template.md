@@ -2,6 +2,7 @@
 
 - **Status:** Proposed | Accepted | Superseded by NNNN
 - **Date:** YYYY-MM-DD
+- **Updated:** YYYY-MM-DD: what changed (only when the ADR was edited after acceptance; see [Keeping ADRs current](index.md#keeping-adrs-current))
 
 ## Context
 

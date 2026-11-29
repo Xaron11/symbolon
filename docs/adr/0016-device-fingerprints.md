@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-25
+- **Updated:** 2026-11-29: Windows volume identifiers scheduled for M8
 
 ## Context
 
@@ -18,7 +19,7 @@ Spec §3 and §6.5: the user's label is a location's identity, and an automatic 
 
 - **Finding the mount.** The mount of a canonical root is the entry with the longest mount point containing it. When mounts are stacked at the same path, the last entry wins.
 - **Finding the UUID.** The filesystem's UUID comes from the `/dev/disk/by-uuid` link whose target has the same device number as the mount source.
-- **No UUID, no fingerprint.** Mounts without a block device with a UUID (tmpfs, overlay, FUSE, network shares) get no fingerprint. The same goes for Windows and macOS for now; Windows volume GUIDs can follow without changing the format.
+- **No UUID, no fingerprint.** Mounts without a block device with a UUID (tmpfs, overlay, FUSE, network shares) get no fingerprint. The same goes for Windows and macOS for now; Windows volume identifiers follow in M8 ([#185](https://github.com/Xaron11/symbolon/issues/185)) without changing the format.
 
 All of this sits behind a `Volumes` trait that lists mounts. Tests and other platforms can supply their own mount list.
 

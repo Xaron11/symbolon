@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-24
+- **Updated:** 2026-11-29: milestones after M8, releases stay 0.x, mutation testing scheduled
 
 ## Context
 
@@ -40,7 +41,7 @@ After M0 the project needs a workflow that scales past a single bootstrap sessio
 
 ### Versioning and releases
 
-- One SemVer version for all crates and `ui/package.json` (`[workspace.package] version`). `0.x` until the first stable release; breaking changes bump the minor version (git-cliff `[bump]`). Each milestone ends with a minor release (M0 → `v0.1.0`, M1 → `v0.2.0`, …); fixes are patch releases. The catalog schema version is independent (docs/schema.md).
+- One SemVer version for all crates and `ui/package.json` (`[workspace.package] version`). Releases stay `0.x` ([ADR-0027](0027-project-direction.md)); breaking changes bump the minor version (git-cliff `[bump]`). Each milestone ends with a minor release (M0 → `v0.1.0`, M1 → `v0.2.0`, …); fixes are patch releases. The catalog schema version is independent (docs/schema.md).
 - `just release [version]` on an up-to-date `main`: computes the next version from commits, bumps versions and `CHANGELOG.md`, opens the PR `chore(release): vX.Y.Z`.
 - After merge, `just tag` creates an SSH-signed annotated tag on the release commit and pushes it.
 - `release.yml` verifies the tag signature against `.github/allowed_signers` **read from `main`**, checks that the tag is on `main` and matches the workspace version, builds the CLI (Linux, Windows) and the Android agent, publishes `SHA256SUMS` and git-cliff notes linking the source tag. `0.x` releases are marked pre-release.
@@ -48,7 +49,7 @@ After M0 the project needs a workflow that scales past a single bootstrap sessio
 ### Project management
 
 - Issue forms (bug, feature, task); blank issues disabled. Labels: `type:*`, `area:*`, `priority:p0`–`p3`, `blocked`, `needs-decision`, `dependencies`.
-- One GitHub milestone per spec milestone (M1–M8) with its acceptance criteria and target version. Detailed issues are written when a milestone starts; later milestones have a single tracking issue until then.
+- One GitHub milestone per milestone (M1–M8 from the spec, M9 onwards from [ADR-0027](0027-project-direction.md)) with its acceptance criteria and target version. Detailed issues are written when a milestone starts; later milestones have a single tracking issue until then.
 - A GitHub Projects board (Todo / In progress / In review / Done) tracks open work.
 
 ## Consequences
@@ -56,4 +57,4 @@ After M0 the project needs a workflow that scales past a single bootstrap sessio
 - Nothing reaches `main` without green CI and a signed, conventional, reviewed-by-PR commit; the changelog is generated, not written by hand.
 - Releases need no stored secrets; only an admin with the signing key can publish.
 - Since the repository became public (2026-11-24), CodeQL, secret scanning with push protection, immutable releases and build-provenance attestations are on, all free for public repositories. CodeQL runs from `.github/workflows/codeql.yml` on pushes to `main` and weekly, not on pull requests, which CI already gates. Third-party coverage services are still not adopted.
-- Mutation testing (`cargo-mutants`) is a follow-up once `compare` exists.
+- Mutation testing (`cargo-mutants`) is scheduled for M8 ([#189](https://github.com/Xaron11/symbolon/issues/189)).
