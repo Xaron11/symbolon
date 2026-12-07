@@ -120,7 +120,7 @@ jobs:
         with:
           shared-key: clippy
           save-if: ${{ env.SAVE_CACHE }}
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         if: runner.os == 'Linux'
         with:
           tool: cargo-shear
@@ -159,7 +159,7 @@ jobs:
         with:
           shared-key: test-${{ steps.build-set.outputs.hash }}
           save-if: ${{ env.SAVE_CACHE }}
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest,cargo-llvm-cov
       # Linux runs the suite once, instrumented, and reports coverage from that run.
@@ -209,7 +209,7 @@ jobs:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: pnpm-store-${{ runner.os }}-${{ hashFiles('crates/symbolon-app/ui/pnpm-lock.yaml') }}
           restore-keys: pnpm-store-${{ runner.os }}-
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: just@1.59.0
       - run: just lint-ui test-ui ui-build deny-ui
@@ -231,7 +231,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           tauri-libs: "false"
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-deny
       - run: just deny
@@ -262,7 +262,7 @@ jobs:
           purge-prefixes: nix-build-${{ runner.os }}-
           purge-created: 0
           purge-primary-key: never
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: just@1.59.0
       # Full build logs: by default Nix shows only the last lines of a failed build.
