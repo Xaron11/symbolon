@@ -106,6 +106,15 @@ pub enum ScanError {
         /// What is at the root now.
         found: Option<Fingerprint>,
     },
+    /// The location's root does not hold the location's ID; confirm what is there with
+    /// [`Catalog::relocate`](crate::catalog::Catalog::relocate).
+    #[error("location {label:?} is not at {}: its ID is not there", root.display())]
+    WrongMarker {
+        /// The location's label.
+        label: String,
+        /// The stored root.
+        root: PathBuf,
+    },
     /// The location's root is empty, although files were recorded there and nothing identifies
     /// its device; scanning would record them all as gone. Accept it with
     /// [`ScanOptions::accept_empty`].
@@ -408,6 +417,9 @@ impl Scanner {
                     expected,
                     found,
                 });
+            }
+            Whereabouts::WrongMarker { root } => {
+                return Err(ScanError::WrongMarker { label, root });
             }
             Whereabouts::LooksUnmounted { root } if !options.accept_empty => {
                 return Err(ScanError::LooksUnmounted { label, root });

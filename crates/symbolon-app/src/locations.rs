@@ -143,7 +143,9 @@ impl AppState {
             Whereabouts::Ambiguous { candidates, .. } => LocationStatus::Ambiguous {
                 candidates: candidates.iter().map(|c| c.display().to_string()).collect(),
             },
-            Whereabouts::OtherDevice { .. } => LocationStatus::OtherDevice,
+            Whereabouts::OtherDevice { .. } | Whereabouts::WrongMarker { .. } => {
+                LocationStatus::OtherDevice
+            }
             Whereabouts::Missing(_) if android => LocationStatus::DeviceNotAttached,
             Whereabouts::Missing(_) | Whereabouts::LooksUnmounted { .. } => LocationStatus::Missing,
             _ => match LocationView::kind_of(location) {

@@ -66,6 +66,7 @@ Before reading a location, `scan` checks that its device is where it was recorde
 - **Moved device.** When the device is mounted somewhere else now, for example a pendrive plugged into another port or computer, `scan` follows it to the new place and says so: `photos: its device is now at /run/media/me/USB (was /media/usb); following it`. `diff` does the same.
 - **Several matches.** When the device matches several mounted directories, `scan` asks which one to use. Without a terminal it stops with exit code 4 and lists them; pick one with `symbolon location set photos --root <path>`.
 - **Another device at the root.** When another device, or an empty mount point, is at the location's root and its own device is not plugged in, scanning would record every file as gone. `scan` asks first. Without a terminal it stops with exit code 4, unless you pass `--yes` to scan what is there as the location.
+- **A missing location ID.** Applying a plan leaves an ID in `.symbolon/location.json` in the backup's root. A location without a device ID is recognized by it. If it is missing or different, `scan` asks and stops in the same way as for another device.
 - **An empty root.** A network share or drive without a device ID leaves an empty folder when it is not mounted. If files were recorded there, `scan` asks before recording them as gone. Without a terminal it stops with exit code 4, unless you pass `--yes`; `scan --all` skips the location.
 - **`scan --all`.** It skips locations whose device is not connected and scans the rest.
 

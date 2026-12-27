@@ -161,6 +161,10 @@ impl Comparison {
                     Whereabouts::OtherDevice { root, .. } => {
                         Some(format!("another device is at {}", root.display()))
                     }
+                    Whereabouts::WrongMarker { root } => Some(format!(
+                        "{} does not hold the location's ID",
+                        root.display()
+                    )),
                     Whereabouts::LooksUnmounted { root } => Some(format!(
                         "{} is empty; its drive or share may not be mounted",
                         root.display()

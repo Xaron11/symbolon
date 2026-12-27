@@ -1,0 +1,185 @@
+//! Windows has no `openat`: each directory is opened without following reparse points and held
+//! without delete sharing, so it cannot be renamed or replaced while a file in it is used.
+
+use std::ffi::OsStr;
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+use std::path::{Component, Path, PathBuf};
+
+#[cfg(feature = "exec")]
+use super::Found;
+use super::not_followed;
+#[cfg(feature = "exec")]
+use crate::source::{EntryKind, system_time_to_ns};
+
+const FILE_SHARE_READ: u32 = 0x1;
+const FILE_SHARE_WRITE: u32 = 0x2;
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+/// Opens the file `rel` for reading.
+pub(crate) fn open(root: &Path, rel: &Path) -> io::Result<File> {
+    let mut held = Vec::new();
+    let mut path = root.to_path_buf();
+    let mut names = rel.components().peekable();
+    while let Some(component) = names.next() {
+        path.push(normal(component)?);
+        if names.peek().is_none() {
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path)?;
+            if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(not_followed());
+            }
+            return Ok(file);
+        }
+        held.push(hold(&path)?);
+    }
+    Err(not_followed())
+}
+
+fn normal(component: Component<'_>) -> io::Result<&OsStr> {
+    match component {
+        Component::Normal(name) => Ok(name),
+        _ => Err(not_followed()),
+    }
+}
+
+/// Opens the directory `path` so that it stays where it is while the handle lives.
+fn hold(path: &PathBuf) -> io::Result<File> {
+    let handle = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let meta = handle.metadata()?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !meta.is_dir() {
+        // The kind that Unix has for both, which callers rely on.
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            "not a folder under the location root (links are not followed)",
+        ));
+    }
+    Ok(handle)
+}
+
+/// A directory beneath a root, held in place with every directory above it up to the root.
+#[cfg(feature = "exec")]
+#[derive(Debug)]
+pub(crate) struct Dir {
+    path: PathBuf,
+    _held: Vec<File>,
+}
+
+#[cfg(feature = "exec")]
+impl Dir {
+    /// Opens the directory `rel`; with `create`, missing directories are created.
+    pub(crate) fn open(root: &Path, rel: &Path, create: bool) -> io::Result<Self> {
+        let mut path = root.to_path_buf();
+        // The root itself may be reached through a link, as when scanning.
+        if !std::fs::metadata(&path)?.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        let mut held = Vec::new();
+        for component in rel.components() {
+            path.push(normal(component)?);
+            let handle = match hold(&path) {
+                Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
+                    match std::fs::create_dir(&path) {
+                        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+                        _ => hold(&path)?,
+                    }
+                }
+                handle => handle?,
+            };
+            held.push(handle);
+        }
+        Ok(Self { path, _held: held })
+    }
+
+    /// Creates the file `name` for writing and reading back; fails if anything has the name.
+    pub(crate) fn create_new(&self, name: &OsStr) -> io::Result<File> {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(self.path.join(name))
+    }
+
+    /// What `name` is, without following it; `None` if there is nothing.
+    pub(crate) fn stat(&self, name: &OsStr) -> io::Result<Option<Found>> {
+        let meta = match std::fs::symlink_metadata(self.path.join(name)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            meta => meta?,
+        };
+        let kind = if meta.is_symlink() {
+            EntryKind::Symlink
+        } else if meta.is_dir() {
+            EntryKind::Dir
+        } else if meta.is_file() {
+            EntryKind::File
+        } else {
+            EntryKind::Other
+        };
+        Ok(Some(Found {
+            kind,
+            size: if kind == EntryKind::Dir {
+                0
+            } else {
+                meta.len()
+            },
+            mtime_ns: meta.modified().ok().map(system_time_to_ns),
+        }))
+    }
+
+    /// Renames `name` to `to_name` in `to`; `AlreadyExists` if anything has that name.
+    pub(crate) fn rename_new(&self, name: &OsStr, to: &Self, to_name: &OsStr) -> io::Result<()> {
+        match self.link_new(name, to, to_name) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => Err(e),
+            Err(_) => self.rename_checked(name, to, to_name),
+            Ok(()) => Ok(()),
+        }
+    }
+
+    /// [`Dir::rename_new`] through a second hard link, which never replaces a name either.
+    pub(super) fn link_new(&self, name: &OsStr, to: &Self, to_name: &OsStr) -> io::Result<()> {
+        std::fs::hard_link(self.path.join(name), to.path.join(to_name))?;
+        // Without this the file would keep both names.
+        self.remove_file(name).inspect_err(|_| {
+            to.remove_file(to_name).ok();
+        })
+    }
+
+    /// [`Dir::rename_new`] for filesystems without hard links. A file created by another
+    /// program between the two steps would be replaced (ADR-0028, rule 9).
+    pub(super) fn rename_checked(
+        &self,
+        name: &OsStr,
+        to: &Self,
+        to_name: &OsStr,
+    ) -> io::Result<()> {
+        if to.stat(to_name)?.is_some() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        std::fs::rename(self.path.join(name), to.path.join(to_name))
+    }
+
+    /// Deletes the file `name`.
+    pub(crate) fn remove_file(&self, name: &OsStr) -> io::Result<()> {
+        std::fs::remove_file(self.path.join(name))
+    }
+
+    /// Windows cannot flush a directory; NTFS journals names itself.
+    #[expect(
+        clippy::unnecessary_wraps,
+        clippy::unused_self,
+        reason = "the same signature as on Unix"
+    )]
+    pub(crate) fn sync(&self) -> io::Result<()> {
+        Ok(())
+    }
+}

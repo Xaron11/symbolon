@@ -62,46 +62,48 @@ pub(super) fn prepare(
                 || "a directory without a device ID".to_owned(),
                 |f| format!("device {f}"),
             );
-            let accepted = accept_other
-                || (prompt::interactive()
-                    && prompt::yes(&format!(
-                        "Location {label:?} expects device {expected} at {}, but {found} is there. \
-                         Scan it as {label:?}, replacing what is recorded?",
-                        shown(&root)
-                    ))?);
-            if accepted {
-                catalog.relocate(label, &root)?;
-                if !quiet {
-                    eprintln!("{label}: using {found} at {}", shown(&root));
-                }
-                Ready::Yes
-            } else if prompt::interactive() {
-                Ready::Skip(format!("{label}: not scanned"))
-            } else {
-                Ready::Skip(format!(
-                    "location {label:?} expects device {expected} at {}, but {found} is there; \
-                     plug its device in, or pass --yes to scan what is there as {label:?}",
-                    shown(&root)
-                ))
+            let question = format!(
+                "Location {label:?} expects device {expected} at {}, but {found} is there. \
+                 Scan it as {label:?}, replacing what is recorded?",
+                shown(&root)
+            );
+            let refusal = format!(
+                "location {label:?} expects device {expected} at {}, but {found} is there; \
+                 plug its device in, or pass --yes to scan what is there as {label:?}",
+                shown(&root)
+            );
+            if let Some(skip) = declined(label, accept_other, &question, refusal)? {
+                return Ok(skip);
             }
+            accept(catalog, label, &root, &found, quiet)?;
+            Ready::Yes
+        }
+        Whereabouts::WrongMarker { root } => {
+            let state = format!(
+                "location {label:?} is not at {}: its ID (.symbolon/location.json) is not there",
+                shown(&root)
+            );
+            let question = format!("{state}. Scan it as {label:?}, replacing what is recorded?");
+            let refusal = format!(
+                "{state}; mount its drive or share, or pass --yes to scan what is there as \
+                 {label:?}"
+            );
+            if let Some(skip) = declined(label, accept_other, &question, refusal)? {
+                return Ok(skip);
+            }
+            accept(catalog, label, &root, "the directory", quiet)?;
+            Ready::Yes
         }
         Whereabouts::LooksUnmounted { root } => {
             let state = format!(
                 "location {label:?} looks unmounted: {} is empty, but files were recorded there",
                 shown(&root)
             );
-            if accept_other
-                || (prompt::interactive()
-                    && prompt::yes(&format!("{state}. Scan it anyway, recording them as gone?"))?)
-            {
-                Ready::Empty
-            } else if prompt::interactive() {
-                Ready::Skip(format!("{label}: not scanned"))
-            } else {
-                Ready::Skip(format!(
-                    "{state}; mount its drive or share, or pass --yes if the files are really gone"
-                ))
-            }
+            let question = format!("{state}. Scan it anyway, recording them as gone?");
+            let refusal = format!(
+                "{state}; mount its drive or share, or pass --yes if the files are really gone"
+            );
+            declined(label, accept_other, &question, refusal)?.unwrap_or(Ready::Empty)
         }
         Whereabouts::Missing(root) if skip_missing => Ready::Skip(format!(
             "{label}: skipped, {} is not available",
@@ -109,6 +111,42 @@ pub(super) fn prepare(
         )),
         _ => Ready::Yes,
     })
+}
+
+/// Asks `question` unless `accept` answers it already. `None` means yes; without a terminal,
+/// the answer is `refusal`.
+fn declined(
+    label: &str,
+    accept: bool,
+    question: &str,
+    refusal: String,
+) -> anyhow::Result<Option<Ready>> {
+    if accept {
+        return Ok(None);
+    }
+    if !prompt::interactive() {
+        return Ok(Some(Ready::Skip(refusal)));
+    }
+    Ok(if prompt::yes(question)? {
+        None
+    } else {
+        Some(Ready::Skip(format!("{label}: not scanned")))
+    })
+}
+
+/// Takes what is at `root` as the location from now on.
+fn accept(
+    catalog: &Catalog,
+    label: &str,
+    root: &Path,
+    found: &str,
+    quiet: bool,
+) -> anyhow::Result<()> {
+    catalog.relocate(label, root)?;
+    if !quiet {
+        eprintln!("{label}: using {found} at {}", shown(root));
+    }
+    Ok(())
 }
 
 /// Follows a location whose device moved, without asking: the device is unambiguous.
