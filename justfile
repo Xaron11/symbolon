@@ -302,6 +302,11 @@ dist-checksums:
 release-notes tag:
     scripts/release-notes.sh {{ quote(tag) }}
 
+# Update the flake's pnpmDeps hash after pnpm-lock.yaml changed, for example on a Dependabot branch.
+[group('release')]
+pnpm-hash:
+    scripts/pnpm-hash.sh
+
 # Update flake inputs on a branch and open a PR (fallback if Dependabot's nix support is unavailable).
 [group('release')]
 update-flake:

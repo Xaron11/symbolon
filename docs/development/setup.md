@@ -36,6 +36,7 @@ Entering the shell installs the git hooks (pre-commit, commit-msg, pre-push); se
 | `just app-dev`                    | Run the desktop app with hot reload.                                                    |
 | `just build-agent check-agent`    | Cross-compile the Android agent and check it is static.                                 |
 | `just nix-check`                  | Flake checks and the Nix packages of the CLI and the app (slow).                        |
+| `just pnpm-hash`                  | Update the pnpm dependency hash in `flake.nix` after `pnpm-lock.yaml` changed.          |
 | `nix build`                       | Build the CLI package.                                                                  |
 
 ## Making a change
