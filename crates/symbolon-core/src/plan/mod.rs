@@ -243,6 +243,18 @@ names!(ActionStatus, "action status",
     Undone => "undone",
 );
 
+#[cfg(feature = "exec")]
+impl ActionStatus {
+    /// The states of an action that applying the plan still has to deal with.
+    pub(crate) const UNFINISHED: [Self; 5] = [
+        Self::Planned,
+        Self::Started,
+        Self::Copied,
+        Self::Displacing,
+        Self::Publishing,
+    ];
+}
+
 /// What to know about an [`Action`]: why it is unticked, or what the problem is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Note {

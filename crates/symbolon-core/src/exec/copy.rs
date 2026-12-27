@@ -89,7 +89,7 @@ impl Side<'_> {
     }
 
     /// The digest of `file`; `None` if it does not have `size` bytes.
-    fn hash(
+    pub(super) fn hash(
         &self,
         file: &File,
         copy: Option<&File>,

@@ -19,14 +19,14 @@ use crate::source::reserved::TEMP_PREFIX;
 const OPEN_FOLDER: &str = "cannot open the folder in the backup";
 
 /// A path in the backup, split for use with a [`Dir`].
-struct Spot<'a> {
-    path: &'a RelPath,
-    folder: PathBuf,
-    name: OsString,
+pub(super) struct Spot<'a> {
+    pub(super) path: &'a RelPath,
+    pub(super) folder: PathBuf,
+    pub(super) name: OsString,
 }
 
 impl<'a> Spot<'a> {
-    fn new(path: &'a RelPath) -> Result<Self, Stop> {
+    pub(super) fn new(path: &'a RelPath) -> Result<Self, Stop> {
         let native = native(path)?;
         Ok(Self {
             path,
@@ -46,6 +46,11 @@ impl Side<'_> {
             ActionKind::Quarantine => self.remove(journal, action).map(|()| 0),
             ActionKind::Problem => Err(corrupt(action)),
         }
+    }
+
+    /// The name of the temporary file of `action`, the same whenever the run is continued.
+    pub(super) fn temp_name(&self, action: &Action) -> String {
+        format!("{TEMP_PREFIX}{}-{}", self.run.id, action.id)
     }
 
     fn create_folder(&self, journal: &mut Journal, action: &Action) -> Result<(), Stop> {
@@ -81,7 +86,7 @@ impl Side<'_> {
             self.check_vacant(&to)?;
         }
 
-        let temp = format!("{TEMP_PREFIX}{}-{}", self.run.id, action.id);
+        let temp = self.temp_name(action);
         journal.started(action.id, &temp)?;
         self.checkpoint(Checkpoint::Started)?;
         let dir = self.folder(&to.folder, true)?;
@@ -98,28 +103,16 @@ impl Side<'_> {
                 }
                 Ok(new)
             });
-        let mut new = match result {
-            Ok(new) => new,
-            Err(stop @ (Stop::Crashed | Stop::Unsettled(_))) => return Err(stop),
-            Err(stop) => {
-                return Err(match dir.remove_file(&temp) {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                        Stop::Unsettled(format!("cannot remove a temporary file: {e}"))
-                    }
-                    _ => stop,
-                });
-            }
-        };
-        // Some filesystems round the time only when the file is closed.
-        if let Ok(Some(found)) = dir.stat(&to.name) {
-            new.mtime_ns = found.mtime_ns;
+        match result {
+            Ok(new) => self.written(journal, action, &dir, &to, new),
+            Err(stop @ (Stop::Crashed | Stop::Unsettled(_))) => Err(stop),
+            Err(stop) => Err(match dir.remove_file(&temp) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    Stop::Unsettled(format!("cannot remove a temporary file: {e}"))
+                }
+                _ => stop,
+            }),
         }
-        let effect = Effect {
-            written: Some((to.path, &new)),
-            ..Effect::default()
-        };
-        self.done(journal, action, &effect)?;
-        Ok(new.size)
     }
 
     /// Quarantines the old version and gives the verified file `temp` its name.
@@ -132,6 +125,18 @@ impl Side<'_> {
         to: &Spot<'_>,
     ) -> Result<(), Stop> {
         let kept = self.quarantine(journal, action, dir, to, Reason::Replaced)?;
+        self.publish_or_restore(journal, action, &kept, (dir, temp), to)
+    }
+
+    /// Gives `temp` its name, or puts the old version back from the quarantine folder `kept`.
+    pub(super) fn publish_or_restore(
+        &self,
+        journal: &Journal,
+        action: &Action,
+        kept: &Dir,
+        (dir, temp): (&Dir, &OsStr),
+        to: &Spot<'_>,
+    ) -> Result<(), Stop> {
         let stop = match self
             .checkpoint(Checkpoint::Displaced)
             .and_then(|()| self.publish(journal, action, (dir, temp), (dir, &to.name)))
@@ -142,9 +147,7 @@ impl Side<'_> {
         };
         match kept.rename_new(&to.name, dir, &to.name) {
             Ok(()) => Err(stop),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(Stop::Skipped(
-                "a file appeared at the destination; the old version is in quarantine".into(),
-            )),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(replaced_by_other()),
             Err(e) => Err(Stop::Unsettled(format!(
                 "cannot put the old version of {} back from quarantine: {e}",
                 to.path
@@ -167,6 +170,45 @@ impl Side<'_> {
             (&to_dir, &to.name),
         )?;
         from_dir.sync().map_err(|e| unsynced(&e))?;
+        self.moved(journal, action, (&from, &to), state)
+    }
+
+    fn remove(&self, journal: &mut Journal, action: &Action) -> Result<(), Stop> {
+        let spot = Spot::new(&action.target.path)?;
+        let dir = self.folder_of_file(&spot)?;
+        self.quarantine(journal, action, &dir, &spot, Reason::Removed)?;
+        self.checkpoint(Checkpoint::Displaced)?;
+        self.removed(journal, action, &spot)
+    }
+
+    /// Records that the copy is in its place in `dir`; returns its size.
+    pub(super) fn written(
+        &self,
+        journal: &mut Journal,
+        action: &Action,
+        dir: &Dir,
+        to: &Spot<'_>,
+        mut new: FileState,
+    ) -> Result<u64, Stop> {
+        // Some filesystems round the time only when the file is closed.
+        if let Ok(Some(found)) = dir.stat(&to.name) {
+            new.mtime_ns = found.mtime_ns;
+        }
+        let effect = Effect {
+            written: Some((to.path, &new)),
+            ..Effect::default()
+        };
+        self.done(journal, action, &effect)?;
+        Ok(new.size)
+    }
+
+    pub(super) fn moved(
+        &self,
+        journal: &mut Journal,
+        action: &Action,
+        (from, to): (&Spot<'_>, &Spot<'_>),
+        state: &FileState,
+    ) -> Result<(), Stop> {
         let effect = Effect {
             removed: Some(from.path),
             written: Some((to.path, state)),
@@ -175,11 +217,12 @@ impl Side<'_> {
         self.done(journal, action, &effect)
     }
 
-    fn remove(&self, journal: &mut Journal, action: &Action) -> Result<(), Stop> {
-        let spot = Spot::new(&action.target.path)?;
-        let dir = self.folder_of_file(&spot)?;
-        self.quarantine(journal, action, &dir, &spot, Reason::Removed)?;
-        self.checkpoint(Checkpoint::Displaced)?;
+    pub(super) fn removed(
+        &self,
+        journal: &mut Journal,
+        action: &Action,
+        spot: &Spot<'_>,
+    ) -> Result<(), Stop> {
         let effect = Effect {
             removed: Some(spot.path),
             ..Effect::default()
@@ -211,7 +254,7 @@ impl Side<'_> {
     }
 
     /// Gives the file `from` its final place, where nothing may be yet.
-    fn publish(
+    pub(super) fn publish(
         &self,
         journal: &Journal,
         action: &Action,
@@ -240,7 +283,7 @@ impl Side<'_> {
         Ok(journal.done(action.id, self.place.location.id, effect)?)
     }
 
-    fn folder(&self, path: &Path, create: bool) -> Result<Dir, Stop> {
+    pub(super) fn folder(&self, path: &Path, create: bool) -> Result<Dir, Stop> {
         Dir::open(&self.place.root, path, create).map_err(failed(OPEN_FOLDER))
     }
 
@@ -279,7 +322,7 @@ fn check_old(dir: &Dir, name: &OsStr, old: &FileState) -> Result<(), Stop> {
     }
 }
 
-fn source_of(action: &Action) -> Result<(&FileRef, &FileState), Stop> {
+pub(super) fn source_of(action: &Action) -> Result<(&FileRef, &FileState), Stop> {
     action
         .source
         .as_ref()
@@ -287,7 +330,7 @@ fn source_of(action: &Action) -> Result<(&FileRef, &FileState), Stop> {
         .ok_or_else(|| corrupt(action))
 }
 
-fn old_state(action: &Action) -> Result<&FileState, Stop> {
+pub(super) fn old_state(action: &Action) -> Result<&FileState, Stop> {
     action.old.as_ref().ok_or_else(|| corrupt(action))
 }
 
@@ -297,6 +340,11 @@ fn corrupt(action: &Action) -> Stop {
 
 fn taken() -> Stop {
     Stop::Skipped("there is already something at the destination".into())
+}
+
+/// For a replacement whose old version cannot return, because its place is taken.
+pub(super) fn replaced_by_other() -> Stop {
+    Stop::Skipped("a file appeared at the destination; the old version is in quarantine".into())
 }
 
 fn missing() -> Stop {

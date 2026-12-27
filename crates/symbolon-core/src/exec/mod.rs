@@ -11,6 +11,7 @@ mod apply;
 mod copy;
 mod marker;
 mod quarantine;
+mod recover;
 
 use std::fmt;
 use std::io;
@@ -319,6 +320,18 @@ impl Executor {
             control,
             thread,
         })
+    }
+}
+
+impl Executor {
+    /// Plans that were started and have actions left, newest first: they stopped early, or are
+    /// being applied right now. [`Executor::start`] continues them.
+    ///
+    /// # Errors
+    ///
+    /// A catalog error.
+    pub fn unfinished(catalog: &Catalog) -> Result<Vec<PlanId>, ExecError> {
+        Ok(Journal::open(catalog)?.unfinished()?)
     }
 }
 

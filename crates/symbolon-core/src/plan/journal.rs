@@ -41,6 +41,15 @@ impl Journal {
         Ok(Self { conn })
     }
 
+    /// Plans that are being applied or undone, newest first.
+    pub(crate) fn unfinished(&self) -> Result<Vec<PlanId>, PlanError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM plans WHERE status IN ('applying', 'undoing') ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map([], |row| row.get(0).map(PlanId))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The backups with unfinished ticked actions.
     pub(crate) fn pending(&self, plan: PlanId) -> Result<Vec<Pending>, PlanError> {
         let mut stmt = self.conn.prepare(&format!(

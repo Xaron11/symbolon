@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 
+use super::recover::Settled;
 use super::{ExecError, ExecEvent, ExecOptions, ExecSummary, Place, StoppedSide};
 use crate::catalog::Catalog;
 use crate::hash::HashAlgo;
@@ -131,7 +132,7 @@ impl Side<'_> {
         let filter = ActionFilter::default()
             .side(self.place.side)
             .ticked(true)
-            .statuses([ActionStatus::Planned]);
+            .statuses(ActionStatus::UNFINISHED);
         let mut summary = ExecSummary::default();
         let mut page = Page::first(500);
         loop {
@@ -145,7 +146,24 @@ impl Side<'_> {
                     self.give_up(reason, &mut summary);
                     return Ok(summary);
                 }
-                let (status, detail) = match self.perform(&mut journal, action) {
+                let result = if action.status == ActionStatus::Planned {
+                    self.perform(&mut journal, action)
+                } else {
+                    match self.settle(&mut journal, action) {
+                        Ok(Settled::Done(bytes)) => Ok(bytes),
+                        Ok(Settled::Undone) => {
+                            journal.unchanged(action.id, ActionStatus::Planned, None)?;
+                            self.perform(&mut journal, action)
+                        }
+                        // The status stays, because it says where to look.
+                        Err(Stop::Cancelled) => {
+                            summary.cancelled = true;
+                            return Ok(summary);
+                        }
+                        Err(stop) => Err(stop),
+                    }
+                };
+                let (status, detail) = match result {
                     Ok(bytes) => {
                         summary.done += 1;
                         summary.bytes += bytes;

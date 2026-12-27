@@ -14,7 +14,7 @@ impl Fixture {
     }
 
     /// The quarantine folder of `plan` in `bak`.
-    fn quarantine(&self, plan: PlanId) -> PathBuf {
+    pub(super) fn quarantine(&self, plan: PlanId) -> PathBuf {
         let run = self.info(plan).run_id.unwrap();
         self.root("bak").join(".symbolon/quarantine").join(run)
     }
