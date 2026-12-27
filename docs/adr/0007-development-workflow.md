@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-24
-- **Updated:** 2026-11-29: milestones after M8, releases are currently 0.x, mutation testing scheduled
+- **Updated:** 2026-11-29: milestones after M8, releases are currently 0.x, mutation testing scheduled; 2026-12-27: the pnpm hash on npm updates
 
 ## Context
 
@@ -36,7 +36,7 @@ After M0 the project needs a workflow that scales past a single bootstrap sessio
 - **Caching:** `Swatinem/rust-cache` per job type, `nix-community/cache-nix-action` keyed on the flake (and `Cargo.lock` for builds), the pnpm store via `setup-node`, prebuilt tools via `taiki-e/install-action`. Caches are saved only from `main`; PRs restore but never write, so they cannot evict or poison main's caches. A key that matched is never saved again, so the key covers everything that changes what a job builds (for Rust tests, the commands `just test-ci` runs); `main` deletes superseded Nix caches to stay under the 10 GB repository limit. Runs on PR branches are cancelled when superseded; runs on `main` are not.
 - **Speed:** Nix jobs use lean dev shells (`.#ci` for hooks and docs, `.#android` for the agent) instead of the full developer shell, so they download and cache well under half as much. CI builds without debug info (`CARGO_PROFILE_DEV_DEBUG=0`). The agent's `target/` is cached with `actions/cache`, saved from `main` only.
 - **Selective jobs:** a `changes` job decides per pull request whether the slow `nix` (flake check, CLI package) and `android-agent` jobs are needed: only when the flake, Cargo manifests or lockfiles, the toolchain, the `justfile`, the CI workflow, or non-Rust files of the packaged crates change (plain `.rs` changes are already built by clippy and test). Pushes to `main` always run both, so caches stay warm and nothing slips into a release. `ci-ok` accepts `skipped` for these jobs.
-- **Dependency updates:** Dependabot (cargo, npm, GitHub Actions, nix) weekly, grouped, with a 7-day cooldown. `just update-flake` is the manual fallback for `flake.lock`.
+- **Dependency updates:** Dependabot (cargo, npm, GitHub Actions, nix) weekly, grouped, with a 7-day cooldown. `just update-flake` is the manual fallback for `flake.lock`. Dependabot does not update the flake's `pnpmDeps` hash, so its npm PRs need `just pnpm-hash` run and pushed to their branch ([ADR-0026](0026-desktop-app-distribution.md)).
 - **Docs site:** on `main`, once `ci-ok` passes, the `pages` job publishes the site the `docs` job built to GitHub Pages ([ADR-0008](0008-documentation-and-editor-tooling.md)). It is not part of `ci-ok`, so pull requests never wait for it.
 
 ### Versioning and releases
