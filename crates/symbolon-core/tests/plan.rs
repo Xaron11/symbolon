@@ -204,3 +204,664 @@ fn removing_a_location_keeps_its_plans() {
     assert_eq!(s.actions(&ActionFilter::default()).len(), 5);
     drop(s.dir);
 }
+
+#[cfg(feature = "local")]
+mod create {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use rusqlite::{Connection, params};
+    use symbolon_core::catalog::{Catalog, HashPolicy, NewLocation};
+    use symbolon_core::compare::{CompareOptions, Comparison, Side};
+    use symbolon_core::pathkey::KeyOptions;
+    use symbolon_core::plan::{
+        Action, ActionFilter, PlanError, PlanId, PlanOptions, Plans, Role, Tick,
+    };
+    use symbolon_core::query::Page;
+    use symbolon_core::scan::{ScanOptions, Scanner};
+
+    use super::sql;
+
+    const SOURCE_TO_BACKUP: [Role; 2] = [Role::Source, Role::Backup];
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        catalog: Catalog,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let catalog = Catalog::open(dir.path().join("catalog.db")).unwrap();
+            Self { dir, catalog }
+        }
+
+        /// Locations `src` and `bak`, scanned with these files.
+        fn pair(source: &[(&str, &str)], backup: &[(&str, &str)]) -> Self {
+            let f = Self::new();
+            f.location("src", source);
+            f.location("bak", backup);
+            f
+        }
+
+        fn root(&self, label: &str) -> PathBuf {
+            self.dir.path().join(label)
+        }
+
+        fn write(&self, label: &str, path: &str, contents: &str, mtime: u64) {
+            let path = self.root(label).join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, contents).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(mtime))
+                .unwrap();
+        }
+
+        /// Paths ending in `/` are empty directories.
+        fn location(&self, label: &str, files: &[(&str, &str)]) {
+            self.location_with(label, HashPolicy::Eager, files);
+        }
+
+        fn location_with(&self, label: &str, policy: HashPolicy, files: &[(&str, &str)]) {
+            fs::create_dir_all(self.root(label)).unwrap();
+            for (path, contents) in files {
+                if path.ends_with('/') {
+                    fs::create_dir_all(self.root(label).join(path)).unwrap();
+                } else {
+                    self.write(label, path, contents, 1_000);
+                }
+            }
+            self.catalog
+                .add_location(NewLocation::local(label, self.root(label)).hash_policy(policy))
+                .unwrap();
+            self.scan(label);
+        }
+
+        fn scan(&self, label: &str) {
+            Scanner::start(&self.catalog, label, ScanOptions::default())
+                .unwrap()
+                .wait()
+                .unwrap();
+        }
+
+        fn create_with(
+            &self,
+            sides: &[&str],
+            roles: &[Role],
+            options: PlanOptions,
+            compare: CompareOptions,
+        ) -> Result<PlanId, PlanError> {
+            let sides: Vec<Side> = sides.iter().map(|s| s.parse().unwrap()).collect();
+            let cmp = Comparison::new(&self.catalog, &sides, compare).unwrap();
+            Plans::open(&self.catalog)?.create(&cmp, roles, options)
+        }
+
+        fn create(&self, sides: &[&str], roles: &[Role]) -> Result<PlanId, PlanError> {
+            self.create_with(
+                sides,
+                roles,
+                PlanOptions::default(),
+                CompareOptions::default(),
+            )
+        }
+
+        fn actions(&self, plan: PlanId) -> Vec<Action> {
+            Plans::open(&self.catalog)
+                .unwrap()
+                .actions(plan, &ActionFilter::default(), &Page::first(1000))
+                .unwrap()
+                .items
+        }
+
+        fn planned(&self, sides: &[&str], roles: &[Role]) -> Vec<String> {
+            let plan = self.create(sides, roles).unwrap();
+            self.actions(plan).iter().map(shape).collect()
+        }
+
+        fn planned_pair(&self) -> Vec<String> {
+            self.planned(&["src", "bak"], &SOURCE_TO_BACKUP)
+        }
+    }
+
+    /// `+ copy 0:a -> 1:a (note)`: `+` when ticked, the source left out when there is none.
+    fn shape(action: &Action) -> String {
+        let tick = if action.ticked { '+' } else { '-' };
+        let source = action
+            .source
+            .as_ref()
+            .map_or_else(String::new, |s| format!("{}:{} -> ", s.side, s.path));
+        let note = action.note.map_or_else(String::new, |n| format!(" ({n})"));
+        let target = &action.target;
+        format!(
+            "{tick} {} {source}{}:{}{note}",
+            action.kind, target.side, target.path
+        )
+    }
+
+    #[test]
+    fn new_files_are_copied() {
+        let f = Fixture::pair(&[("a", "1"), ("d/b", "2")], &[("a", "1")]);
+        let plan = f.create(&["src", "bak"], &SOURCE_TO_BACKUP).unwrap();
+        let actions = f.actions(plan);
+        assert_eq!(shape(&actions[0]), "+ copy 0:d/b -> 1:d/b");
+        assert_eq!(actions.len(), 1);
+        let source = actions[0].source.as_ref().unwrap().state.as_ref().unwrap();
+        assert_eq!((source.size, source.mtime_ns), (1, Some(1_000_000_000_000)));
+        assert!(source.digest.is_some());
+        assert_eq!(actions[0].old, None);
+    }
+
+    #[test]
+    fn changed_files_are_replaced() {
+        let f = Fixture::pair(&[("a", "new"), ("same-size", "x")], &[("a", "1")]);
+        f.write("bak", "same-size", "y", 1_000);
+        f.scan("bak");
+        let plan = f.create(&["src", "bak"], &SOURCE_TO_BACKUP).unwrap();
+        let actions = f.actions(plan);
+        assert_eq!(
+            actions.iter().map(shape).collect::<Vec<_>>(),
+            [
+                "+ replace 0:a -> 1:a",
+                "+ replace 0:same-size -> 1:same-size"
+            ]
+        );
+        assert_eq!(actions[0].old.as_ref().unwrap().size, 1);
+    }
+
+    #[test]
+    fn a_newer_backup_file_is_not_replaced_unasked() {
+        let f = Fixture::pair(&[("a", "old")], &[]);
+        f.write("bak", "a", "edited", 2_000);
+        f.scan("bak");
+        assert_eq!(f.planned_pair(), ["- replace 0:a -> 1:a (backup_newer)"]);
+    }
+
+    #[test]
+    fn backup_files_edited_since_the_last_copy_are_marked() {
+        let f = Fixture::pair(&[("a", "source"), ("same", "source")], &[]);
+        // As if an earlier plan had written `a`, `gone` and `same` with the content `copied`.
+        let copied =
+            symbolon_core::hash::hash_bytes(symbolon_core::hash::HashAlgo::Blake3, b"copied");
+        let first = f.create(&["src", "bak"], &SOURCE_TO_BACKUP).unwrap();
+        let conn = Connection::open(f.catalog.path()).unwrap();
+        for (seq, path) in ["a", "gone", "same"].iter().enumerate() {
+            conn.execute(
+                "INSERT INTO plan_actions (plan_id, seq, kind, ticked, dst_side, dst_path_raw,
+                     status, new_size, new_mtime_ns, new_digest)
+                 VALUES (?1, ?2, 'copy', 1, 1, ?3, 'done', 6, 1000000000000, ?4)",
+                params![first.get(), 100 + seq, path.as_bytes(), copied.as_bytes()],
+            )
+            .unwrap();
+        }
+        for (path, contents) in [("a", "edited"), ("gone", "edited"), ("same", "copied")] {
+            f.write("bak", path, contents, 500);
+        }
+        f.scan("bak");
+        assert_eq!(
+            f.planned_pair(),
+            [
+                "- replace 0:a -> 1:a (backup_edited)",
+                "+ replace 0:same -> 1:same",
+                "- quarantine 1:gone (backup_edited)",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_edited_duplicate_stays_unticked() {
+        let f = Fixture::pair(&[("a", "1"), ("b", "1")], &[("c", "1")]);
+        let first = f.create(&["src", "bak"], &SOURCE_TO_BACKUP).unwrap();
+        let conn = Connection::open(f.catalog.path()).unwrap();
+        conn.execute(
+            "INSERT INTO plan_actions (plan_id, seq, kind, ticked, dst_side, dst_path_raw, status,
+                 new_size, new_digest)
+             VALUES (?1, 100, 'copy', 1, 1, CAST('c' AS BLOB), 'done', 1, zeroblob(32))",
+            [first.get()],
+        )
+        .unwrap();
+        let options = PlanOptions {
+            extra: Tick::Ticked,
+            ..PlanOptions::default()
+        };
+        let compare = CompareOptions::default();
+        let plan = f
+            .create_with(&["src", "bak"], &SOURCE_TO_BACKUP, options, compare)
+            .unwrap();
+        assert_eq!(
+            shape(&f.actions(plan)[2]),
+            "- quarantine 1:c (backup_edited)"
+        );
+    }
+
+    #[test]
+    fn files_only_in_the_backup_are_listed_unticked() {
+        let f = Fixture::pair(&[("a", "1")], &[("a", "1"), ("old", "2")]);
+        assert_eq!(f.planned_pair(), ["- quarantine 1:old"]);
+    }
+
+    #[test]
+    fn one_file_at_another_path_is_moved_within_the_backup() {
+        let f = Fixture::pair(&[("new/a", "1")], &[("old/a", "1")]);
+        assert_eq!(f.planned_pair(), ["+ move 1:old/a -> 1:new/a"]);
+    }
+
+    #[test]
+    fn several_files_with_one_content_are_copied_not_moved() {
+        let f = Fixture::pair(&[("a", "1"), ("b", "1")], &[("c", "1")]);
+        assert_eq!(
+            f.planned_pair(),
+            [
+                "+ copy 0:a -> 1:a",
+                "+ copy 0:b -> 1:b",
+                "- quarantine 1:c (several_matches)",
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_directories_are_created_but_never_removed() {
+        let f = Fixture::pair(&[("d/e/", "")], &[("only-here/", "")]);
+        assert_eq!(f.planned_pair(), ["+ mkdir 0:d/e -> 1:d/e"]);
+    }
+
+    #[test]
+    fn clashing_kinds_are_problems_with_everything_beneath() {
+        let f = Fixture::pair(
+            &[("d/x", "1"), ("d-1", "2"), ("e", "3")],
+            &[("d", "4"), ("e/y", "5")],
+        );
+        assert_eq!(
+            f.planned_pair(),
+            [
+                "+ copy 0:d-1 -> 1:d-1",
+                "- quarantine 1:e/y",
+                "- problem 0:d -> 1:d (kind_clash)",
+                "- problem 0:d/x -> 1:d/x (kind_clash)",
+                "- problem 0:e -> 1:e (kind_clash)",
+            ]
+        );
+    }
+
+    #[test]
+    fn files_that_may_be_equal_are_problems_until_hashed() {
+        let f = Fixture::new();
+        f.location_with("src", HashPolicy::Lazy, &[("a", "1")]);
+        f.location_with("bak", HashPolicy::Lazy, &[("a", "1")]);
+        assert_eq!(f.planned_pair(), ["- problem 0:a -> 1:a (unverified)"]);
+        let fast = CompareOptions::default().assume_equal_within(Duration::ZERO);
+        let plan = f
+            .create_with(
+                &["src", "bak"],
+                &SOURCE_TO_BACKUP,
+                PlanOptions::default(),
+                fast,
+            )
+            .unwrap();
+        assert_eq!(f.actions(plan), []);
+    }
+
+    #[test]
+    fn source_files_sharing_a_matched_path_are_problems() {
+        let f = Fixture::pair(&[], &[]);
+        for path in ["A", "a"] {
+            f.write("src", path, path, 1_000);
+        }
+        f.scan("src");
+        if fs::read_dir(f.root("src")).unwrap().count() < 2 {
+            return; // The filesystem ignores case.
+        }
+        let keys = KeyOptions {
+            case_insensitive: true,
+            ..KeyOptions::default()
+        };
+        let plan = f
+            .create_with(
+                &["src", "bak"],
+                &SOURCE_TO_BACKUP,
+                PlanOptions::default(),
+                CompareOptions::default().keys(keys),
+            )
+            .unwrap();
+        assert_eq!(
+            f.actions(plan).iter().map(shape).collect::<Vec<_>>(),
+            [
+                "- problem 0:A -> 1:A (collision)",
+                "- problem 0:a -> 1:a (collision)"
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_problems_unless_equal() {
+        use std::os::unix::fs::symlink;
+        let f = Fixture::pair(&[], &[]);
+        for (label, path, target) in [
+            ("src", "equal", "x"),
+            ("bak", "equal", "x"),
+            ("src", "new", "x"),
+            ("src", "other", "x"),
+            ("bak", "other", "y"),
+            ("bak", "extra", "x"),
+        ] {
+            symlink(target, f.root(label).join(path)).unwrap();
+        }
+        f.scan("src");
+        f.scan("bak");
+        assert_eq!(
+            f.planned_pair(),
+            [
+                "- problem 1:extra (symlink)",
+                "- problem 0:new -> 1:new (symlink)",
+                "- problem 0:other -> 1:other (symlink)",
+            ]
+        );
+    }
+
+    #[test]
+    fn each_backup_gets_its_own_actions() {
+        let f = Fixture::pair(&[("a", "1"), ("b", "2")], &[("a", "1")]);
+        f.location("usb", &[("b", "2"), ("moved", "1")]);
+        assert_eq!(
+            f.planned(
+                &["src", "bak", "usb"],
+                &[Role::Source, Role::Backup, Role::Backup]
+            ),
+            ["+ move 2:moved -> 2:a", "+ copy 0:b -> 1:b"]
+        );
+    }
+
+    #[test]
+    fn compare_only_sides_are_never_targets() {
+        let f = Fixture::pair(&[("a", "1")], &[]);
+        f.location("usb", &[("z", "3"), ("a", "other")]);
+        let roles = [Role::Source, Role::Backup, Role::CompareOnly];
+        assert_eq!(
+            f.planned(&["src", "bak", "usb"], &roles),
+            ["+ copy 0:a -> 1:a"]
+        );
+    }
+
+    #[test]
+    fn subpaths_map_onto_each_other() {
+        let f = Fixture::pair(
+            &[("Photos/a.jpg", "1"), ("Photos/t/b", "2"), ("other", "3")],
+            &[("2026/old", "4"), ("else", "5")],
+        );
+        assert_eq!(
+            f.planned(&["src:Photos", "bak:2026"], &SOURCE_TO_BACKUP),
+            [
+                "+ copy 0:Photos/a.jpg -> 1:2026/a.jpg",
+                "+ copy 0:Photos/t/b -> 1:2026/t/b",
+                "- quarantine 1:2026/old",
+            ]
+        );
+    }
+
+    #[test]
+    fn omit_leaves_the_group_out() {
+        let f = Fixture::pair(
+            &[("new", "1"), ("changed", "2"), ("to", "5"), ("dir/", "")],
+            &[("changed", "3"), ("extra", "4"), ("from", "5")],
+        );
+        let kinds = |new_files, changed, extra| {
+            let options = PlanOptions {
+                new_files,
+                changed,
+                extra,
+            };
+            let plan = f
+                .create_with(
+                    &["src", "bak"],
+                    &SOURCE_TO_BACKUP,
+                    options,
+                    CompareOptions::default(),
+                )
+                .unwrap();
+            f.actions(plan)
+                .iter()
+                .map(|a| format!("{}{}", if a.ticked { '+' } else { '-' }, a.kind))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            kinds(Tick::Unticked, Tick::Omit, Tick::Omit),
+            ["-mkdir", "-copy"]
+        );
+        assert_eq!(
+            kinds(Tick::Omit, Tick::Unticked, Tick::Omit),
+            ["-move", "-replace"]
+        );
+        assert_eq!(kinds(Tick::Omit, Tick::Omit, Tick::Ticked), ["+quarantine"]);
+    }
+
+    #[test]
+    fn symbolons_own_files_are_not_planned() {
+        let f = Fixture::pair(
+            &[("disk/.symbolon/location.json", "1"), ("disk/a", "2")],
+            &[],
+        );
+        assert_eq!(
+            f.planned(&["src:disk", "bak"], &SOURCE_TO_BACKUP),
+            ["+ copy 0:disk/a -> 1:a"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn files_the_source_scan_could_not_read_are_not_taken_for_deleted() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let both = [("p/a", "1"), ("p/b", "2"), ("p-2", "3")];
+        let f = Fixture::pair(&both, &both);
+        f.write("src", "copy-of-a", "1", 1_000);
+        fs::remove_file(f.root("src").join("p-2")).unwrap();
+        let locked = f.root("src").join("p");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = fs::read_dir(&locked).is_ok();
+        f.scan("src");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        if readable {
+            return; // Running as root.
+        }
+        let options = PlanOptions {
+            extra: Tick::Ticked,
+            ..PlanOptions::default()
+        };
+        let planned = |sides: &[&str]| -> Vec<String> {
+            let plan = f
+                .create_with(sides, &SOURCE_TO_BACKUP, options, CompareOptions::default())
+                .unwrap();
+            f.actions(plan).iter().map(shape).collect()
+        };
+        assert_eq!(
+            planned(&["src", "bak"]),
+            [
+                "+ copy 0:copy-of-a -> 1:copy-of-a",
+                "+ quarantine 1:p-2",
+                "- problem 1:p/a (source_unread)",
+                "- problem 1:p/b (source_unread)",
+            ]
+        );
+        // A warning without a path could be about anything.
+        sql(&f.catalog, "UPDATE scan_warnings SET rel_path_raw = NULL");
+        assert_eq!(
+            planned(&["src", "bak"])[1],
+            "- problem 1:p-2 (source_unread)"
+        );
+    }
+
+    #[test]
+    fn an_empty_source_cannot_be_planned() {
+        let f = Fixture::pair(
+            &[("Photos/a", "1"), ("mnt/", "")],
+            &[("a", "1"), ("b", "2")],
+        );
+        for side in ["src:Fotos", "src:mnt"] {
+            let result = f.create(&[side, "bak"], &SOURCE_TO_BACKUP);
+            assert!(
+                matches!(&result, Err(PlanError::SourceEmpty { side: s }) if s == side),
+                "{result:?}"
+            );
+        }
+        // A folder the backup does not have yet is fine.
+        assert_eq!(
+            f.planned(&["src:Photos", "bak:new"], &SOURCE_TO_BACKUP),
+            ["+ copy 0:Photos/a -> 1:new/a"]
+        );
+    }
+
+    #[test]
+    fn copies_go_into_the_backups_spelling_of_a_folder() {
+        let f = Fixture::pair(
+            &[("Photos/a", "1"), ("Photos/new", "2"), ("Photos/T/to", "3")],
+            &[("photos/a", "1"), ("photos/from", "3")],
+        );
+        let keys = KeyOptions {
+            case_insensitive: true,
+            ..KeyOptions::default()
+        };
+        let planned = || -> Vec<String> {
+            let plan = f
+                .create_with(
+                    &["src", "bak"],
+                    &SOURCE_TO_BACKUP,
+                    PlanOptions::default(),
+                    CompareOptions::default().keys(keys),
+                )
+                .unwrap();
+            f.actions(plan).iter().map(shape).collect()
+        };
+        assert_eq!(
+            planned(),
+            [
+                "+ move 1:photos/from -> 1:photos/T/to",
+                "+ copy 0:Photos/new -> 1:photos/new",
+            ]
+        );
+        // Two spellings, neither of them the source's: which one is meant is not clear.
+        fs::create_dir_all(f.root("bak").join("PHOTOS")).unwrap();
+        if fs::read_dir(f.root("bak")).unwrap().count() < 2 {
+            return; // The filesystem ignores case.
+        }
+        f.scan("bak");
+        assert_eq!(
+            planned(),
+            [
+                "- problem 1:photos/from -> 1:Photos/T/to (collision)",
+                "- problem 0:Photos/new -> 1:Photos/new (collision)",
+            ]
+        );
+        fs::create_dir_all(f.root("bak").join("Photos")).unwrap();
+        f.scan("bak");
+        assert_eq!(
+            planned(),
+            [
+                "+ move 1:photos/from -> 1:Photos/T/to",
+                "+ copy 0:Photos/new -> 1:Photos/new",
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_files_are_not_matched_as_moves() {
+        let f = Fixture::pair(&[("pkg/__init__.py", "")], &[("album/.nomedia", "")]);
+        assert_eq!(
+            f.planned_pair(),
+            [
+                "+ copy 0:pkg/__init__.py -> 1:pkg/__init__.py",
+                "- quarantine 1:album/.nomedia",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_location_never_scanned_cannot_be_planned() {
+        let f = Fixture::pair(&[("a", "1")], &[]);
+        fs::create_dir(f.root("new")).unwrap();
+        f.catalog
+            .add_location(NewLocation::local("new", f.root("new")))
+            .unwrap();
+        for sides in [["src", "new"], ["new", "src"]] {
+            let result = f.create(&sides, &SOURCE_TO_BACKUP);
+            assert!(
+                matches!(&result, Err(PlanError::NeverScanned { label }) if label == "new"),
+                "{sides:?}: {result:?}"
+            );
+        }
+        sql(
+            &f.catalog,
+            "UPDATE scans SET status = 'cancelled' WHERE location_id = 2",
+        );
+        let cancelled = f.create(&["src", "bak"], &SOURCE_TO_BACKUP);
+        assert!(matches!(cancelled, Err(PlanError::NeverScanned { .. })));
+    }
+
+    #[test]
+    fn an_unmounted_location_cannot_be_planned() {
+        let f = Fixture::pair(&[("a", "1")], &[("b", "2")]);
+        fs::remove_file(f.root("bak").join("b")).unwrap();
+        sql(&f.catalog, "UPDATE locations SET fingerprint = NULL");
+        let result = f.create(&["src", "bak"], &SOURCE_TO_BACKUP);
+        assert!(matches!(result, Err(PlanError::LooksUnmounted { label, .. }) if label == "bak"));
+    }
+
+    #[test]
+    fn locations_elsewhere_cannot_be_planned() {
+        let f = Fixture::pair(&[("a", "1")], &[]);
+        for table in [
+            "INSERT INTO imported_locations VALUES (2, 0, '0.8.0', 0)",
+            "DELETE FROM imported_locations; INSERT INTO adb_locations VALUES (2, 'PHONE1')",
+        ] {
+            sql(&f.catalog, table);
+            let written = f.create(&["src", "bak"], &SOURCE_TO_BACKUP);
+            assert!(
+                matches!(&written, Err(PlanError::CannotWrite { label }) if label == "bak"),
+                "{written:?}"
+            );
+            let read = f.create(&["bak", "src"], &SOURCE_TO_BACKUP);
+            assert!(
+                matches!(&read, Err(PlanError::CannotRead { label }) if label == "bak"),
+                "{read:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn roles_that_make_no_sense_are_refused() {
+        let f = Fixture::pair(&[("a", "1"), ("sub/b", "2")], &[]);
+        f.location("nested", &[]);
+        let inside = f.root("src").join("sub");
+        f.catalog
+            .add_location(NewLocation::local("inside", inside))
+            .unwrap();
+        f.scan("inside");
+        let refused = |sides: &[&str], roles: &[Role]| {
+            let result = f.create(sides, roles);
+            assert!(
+                matches!(result, Err(PlanError::Roles(_))),
+                "{sides:?} {roles:?}: {result:?}"
+            );
+        };
+        refused(&["src", "bak"], &[Role::Source]);
+        refused(&["src", "bak"], &[Role::Source, Role::CompareOnly]);
+        refused(&["src", "bak"], &[Role::Backup, Role::Backup]);
+        refused(
+            &["src", "nested", "bak"],
+            &[Role::Source, Role::Source, Role::Backup],
+        );
+        // One side within another.
+        refused(&["src", "src:sub"], &SOURCE_TO_BACKUP);
+        refused(&["src", "inside"], &SOURCE_TO_BACKUP);
+        refused(
+            &["src", "bak", "bak:x"],
+            &[Role::Source, Role::Backup, Role::Backup],
+        );
+        assert!(
+            f.create(&["src:sub", "src:subway"], &SOURCE_TO_BACKUP)
+                .is_ok()
+        );
+    }
+}

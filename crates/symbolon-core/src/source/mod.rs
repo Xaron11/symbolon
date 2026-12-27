@@ -11,7 +11,6 @@
 mod adb;
 #[cfg(feature = "local")]
 mod local;
-#[cfg(feature = "local")]
 pub(crate) mod reserved;
 
 use std::fmt;

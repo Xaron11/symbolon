@@ -15,7 +15,7 @@ The people it is for keep backups on local drives, pendrives and Samba shares. S
 
 1. **A plan is made from a comparison** and stored in the catalog. Each side has a role: source, backup or compare only. Only backups are written to. Phones and imported locations cannot be backups.
 2. **Nothing is applied without approval by default.** Core refuses with typed errors and never asks. A client may offer an explicit switch that answers the question in advance (`--yes`), and it never applies actions the user left unticked.
-3. **A source or backup needs a completed scan.** Without one, the comparison would take the location for empty.
+3. **A source or backup needs a completed scan.** Without one, the comparison would take the location for empty. For the same reason, a source folder with nothing recorded beneath it is refused, and a path that the source's last scan could not read is reported as a problem, never planned as removed.
 
 ### Recognizing a location
 

@@ -2,10 +2,13 @@
 //!
 //! A plan is stored in the catalog. Each [`Action`] says what would be done to one path of a
 //! backup and records the state its files had when the plan was made, so a file that changed
-//! since then can be left alone. Nothing here touches the locations themselves; a plan is read,
-//! ticked and discarded through [`Plans`].
+//! since then can be left alone. Nothing here touches the locations themselves: [`Plans`] makes a
+//! plan from a [`Comparison`](crate::compare::Comparison), and reads, ticks and discards it.
+
+mod build;
 
 use std::fmt;
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::SystemTime;
 
@@ -15,9 +18,12 @@ use rusqlite::{
 };
 
 use crate::catalog::{Catalog, CatalogError, LocationId, display_raw, ms_to_system_time};
+use crate::compare::CompareError;
 use crate::hash::{Digest, HashAlgo};
 use crate::pathkey::{PathEncoding, RelPath, raw_from_escaped};
 use crate::query::{Cursor, Page, PageOf, next_cursor};
+
+pub use self::build::{PlanOptions, Tick};
 
 /// Errors from making, reading or editing plans.
 #[derive(Debug, thiserror::Error)]
@@ -29,6 +35,47 @@ pub enum PlanError {
     /// A database error.
     #[error("catalog database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    /// Reading the comparison failed.
+    #[error(transparent)]
+    Compare(#[from] CompareError),
+    /// The roles do not fit the comparison's sides.
+    #[error("cannot make a plan: {0}")]
+    Roles(String),
+    /// The location has no completed scan, so a plan would take it for empty.
+    #[error("location {label:?} was never scanned completely; scan it first")]
+    NeverScanned {
+        /// The location's label.
+        label: String,
+    },
+    /// The location's root is empty although files were recorded there.
+    #[error("location {label:?} looks unmounted: {} is empty, but files were recorded there", root.display())]
+    LooksUnmounted {
+        /// The location's label.
+        label: String,
+        /// The stored root.
+        root: PathBuf,
+    },
+    /// The catalog has nothing beneath the source side, so a plan could only remove files: a
+    /// mistyped or renamed folder, or a drive that was not mounted there during the scan.
+    #[error(
+        "nothing is recorded under {side}; check the folder's name, or scan the location again"
+    )]
+    SourceEmpty {
+        /// The side as given.
+        side: String,
+    },
+    /// The source's files are not on this computer's filesystems.
+    #[error("location {label:?} cannot be a source: its files are not on this computer")]
+    CannotRead {
+        /// The location's label.
+        label: String,
+    },
+    /// The backup's files are not on this computer's filesystems.
+    #[error("location {label:?} cannot be a backup: its files are not on this computer")]
+    CannotWrite {
+        /// The location's label.
+        label: String,
+    },
     /// No plan has this id.
     #[error("no plan {0}")]
     NotFound(PlanId),
@@ -194,7 +241,7 @@ names!(ActionStatus, "action status",
     Undone => "undone",
 );
 
-/// Why an [`Action`] is unticked, or a problem.
+/// What to know about an [`Action`]: why it is unticked, or what the problem is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Note {
     /// The backup's version is newer than the source's.
@@ -211,6 +258,8 @@ pub enum Note {
     Symlink,
     /// The content is at several paths, so which one moved is not clear.
     SeveralMatches,
+    /// The source's last scan could not read this path, so it may still exist there.
+    SourceUnread,
 }
 
 names!(Note, "note",
@@ -221,6 +270,7 @@ names!(Note, "note",
     Unverified => "unverified",
     Symlink => "symlink",
     SeveralMatches => "several_matches",
+    SourceUnread => "source_unread",
 );
 
 /// What the catalog knew about a file when the plan was made.
@@ -256,7 +306,7 @@ pub struct Action {
     pub kind: ActionKind,
     /// Whether applying the plan includes it.
     pub ticked: bool,
-    /// Why it is unticked, or what the problem is.
+    /// Why it is unticked, or what else to know about it.
     pub note: Option<Note>,
     /// How far it got.
     pub status: ActionStatus,
@@ -398,6 +448,7 @@ pub enum Selection {
 /// The plans of a catalog.
 #[derive(Debug)]
 pub struct Plans {
+    catalog: Catalog,
     conn: Connection,
 }
 
@@ -409,6 +460,7 @@ impl Plans {
     /// A database error if the catalog cannot be opened.
     pub fn open(catalog: &Catalog) -> Result<Self, PlanError> {
         Ok(Self {
+            catalog: catalog.clone(),
             conn: catalog.connect()?,
         })
     }
