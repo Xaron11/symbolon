@@ -653,12 +653,14 @@ pub struct Location {
     pub ignore_patterns: Vec<String>,
     /// When the location was added.
     pub created_at: SystemTime,
+    /// The ID its root is expected to hold (ADR-0028); `None` until a plan is applied to it.
+    pub marker: Option<String>,
 }
 
 const LOCATION_COLUMNS: &str = "id, label, root_kind, root_raw, path_encoding, fingerprint, \
      hash_algo, hash_policy, ignore_patterns, created_at, \
      EXISTS (SELECT 1 FROM imported_locations i WHERE i.location_id = locations.id), \
-     (SELECT serial FROM adb_locations a WHERE a.location_id = locations.id)";
+     (SELECT serial FROM adb_locations a WHERE a.location_id = locations.id), marker";
 
 struct RawLocation {
     id: i64,
@@ -673,6 +675,7 @@ struct RawLocation {
     created_at: i64,
     imported: bool,
     adb_serial: Option<String>,
+    marker: Option<String>,
 }
 
 impl RawLocation {
@@ -690,6 +693,7 @@ impl RawLocation {
             created_at: row.get(9)?,
             imported: row.get(10)?,
             adb_serial: row.get(11)?,
+            marker: row.get(12)?,
         })
     }
 
@@ -736,6 +740,7 @@ impl RawLocation {
             root,
             path_encoding,
             fingerprint: self.fingerprint,
+            marker: self.marker,
         })
     }
 }

@@ -79,7 +79,7 @@ impl From<ScanError> for ApiError {
             ScanError::AlreadyScanning { .. } => ErrorKind::AlreadyScanning,
             ScanError::Moved { .. } => ErrorKind::Moved,
             ScanError::Ambiguous { .. } => ErrorKind::Ambiguous,
-            ScanError::OtherDevice { .. } => ErrorKind::OtherDevice,
+            ScanError::OtherDevice { .. } | ScanError::WrongMarker { .. } => ErrorKind::OtherDevice,
             ScanError::LooksUnmounted { .. } => ErrorKind::Unavailable,
             ScanError::NotScannable(_) | ScanError::Unsupported(_) => ErrorKind::NotScannable,
             ScanError::Lock(_) => ErrorKind::Io,

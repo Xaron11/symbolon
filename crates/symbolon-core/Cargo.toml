@@ -9,11 +9,13 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-default = ["local", "identity", "android-adb"]
+default = ["local", "identity", "android-adb", "exec"]
 # Walking and reading local or mounted filesystems (ADR-0006).
 local = ["dep:ignore", "dep:rustix"]
 # Detecting device fingerprints of local roots (ADR-0016).
 identity = []
+# Applying plans to local and mounted locations (ADR-0028).
+exec = ["local", "identity", "dep:serde", "dep:serde_json", "dep:getrandom"]
 # The host/agent line protocol, shared by the Android agent and the ADB source (ADR-0017).
 agent-protocol = ["dep:serde", "dep:serde_json"]
 # Reaching Android phones through the system adb (ADR-0017).
@@ -22,6 +24,7 @@ android-adb = ["agent-protocol", "dep:ignore"]
 [dependencies]
 blake3.workspace = true
 crossbeam-channel.workspace = true
+getrandom = { workspace = true, optional = true }
 ignore = { workspace = true, optional = true }
 rayon.workspace = true
 rusqlite.workspace = true

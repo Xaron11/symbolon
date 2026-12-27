@@ -77,6 +77,13 @@ fn every_fixture_opens_and_keeps_its_data() {
             .unwrap();
         assert_eq!(plans, i64::from(version >= 5), "v{version} lost its plan");
 
+        if version >= 6 {
+            let folders: i64 = conn
+                .query_row("SELECT count(*) FROM plan_folders", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(folders, 1, "v{version} lost a plan's folder");
+        }
+
         let backup = dir.path().join(format!("catalog.db.v{version}.bak"));
         assert_eq!(
             backup.exists(),
@@ -116,6 +123,7 @@ fn write_fixture() {
              VALUES (1, 0, 1, 'fixture', CAST('/fixture/photos' AS BLOB), 'posix', x'', 'backup');
          INSERT INTO plan_actions (plan_id, seq, kind, ticked, dst_side, dst_path_raw, old_size)
              VALUES (1, 0, 'quarantine', 0, 0, CAST('2024/a.jpg' AS BLOB), 1024);
+         INSERT INTO plan_folders (plan_id, side_index, path_raw) VALUES (1, 0, CAST('2024' AS BLOB));
          PRAGMA journal_mode = DELETE;
          VACUUM;",
     )

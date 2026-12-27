@@ -153,7 +153,7 @@ fn a_location_being_scanned_is_refused() {
     assert_eq!(run.code, 4);
     assert_eq!(
         run.stderr,
-        "error: location \"photos\" is already being scanned\n"
+        "error: location \"photos\" is already being scanned or written to\n"
     );
 }
 
@@ -240,4 +240,24 @@ fn an_emptied_location_is_scanned_only_with_yes() {
 
     let accepted = scans(&env, &["photos", "--yes"]);
     assert_eq!(accepted[0]["files"], 0);
+}
+
+#[test]
+fn a_location_without_its_id_is_scanned_only_with_yes() {
+    let env = env_with("lazy");
+    let id = r#"{"version":1,"id":"00000000000000000000000000000001"}"#;
+    env.tree("photos", &[(".symbolon/location.json", id)]);
+    // Accepting the directory is what records its ID here; usually applying a plan does.
+    env.open_catalog()
+        .relocate("photos", &env.path("photos"))
+        .unwrap();
+    env.ok(&["scan", "photos"]);
+
+    std::fs::remove_file(env.path("photos/.symbolon/location.json")).unwrap();
+    let run = env.run(&["scan", "photos"]);
+    assert_eq!(run.code, 4, "{}", run.stderr);
+    assert!(run.stderr.contains("its ID"), "{}", run.stderr);
+    assert!(run.stderr.contains("--yes"), "{}", run.stderr);
+    env.ok(&["scan", "photos", "--yes"]);
+    env.ok(&["scan", "photos"]);
 }

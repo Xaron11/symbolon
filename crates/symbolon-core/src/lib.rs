@@ -45,8 +45,12 @@
 
 #[cfg(feature = "agent-protocol")]
 pub mod agent;
+#[cfg(feature = "local")]
+mod beneath;
 pub mod catalog;
 pub mod compare;
+#[cfg(feature = "exec")]
+pub mod exec;
 pub mod hash;
 pub mod identity;
 pub mod pathkey;

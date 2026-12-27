@@ -106,6 +106,7 @@ hooks: ui-install
 lint-rust:
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo clippy -p symbolon-core --no-default-features --all-targets --locked -- -D warnings
+    cargo clippy -p symbolon-core --no-default-features --features local --all-targets --locked -- -D warnings
     just rustdoc
     cargo shear
 

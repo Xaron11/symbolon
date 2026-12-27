@@ -1,0 +1,465 @@
+//! The journal of a plan being applied: its actions' statuses, each written to the disk before
+//! the step it describes (ADR-0028).
+
+use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
+
+use super::{ActionStatus, FileState, PlanError, PlanId, PlanStatus};
+use crate::catalog::{Catalog, LocationId, now_ms};
+use crate::pathkey::{PathEncoding, RelPath};
+use crate::source::EntryKind;
+
+/// Whether the side in column `$side` of a row in `$table` is a backup that is still in the
+/// catalog. Nothing can be done for others.
+macro_rules! reachable {
+    ($table:literal, $side:literal) => {
+        concat!(
+            $side,
+            " IN (SELECT s.side_index FROM plan_sides s WHERE s.plan_id = ",
+            $table,
+            ".plan_id AND s.location_id IS NOT NULL)"
+        )
+    };
+}
+
+/// Ticked actions of a plan that are not finished.
+const UNFINISHED: &str = concat!(
+    "ticked = 1 AND status IN ('planned', 'started', 'copied', 'displacing', 'publishing') AND ",
+    reachable!("plan_actions", "dst_side")
+);
+
+/// An entry the catalog did not list yet, as of the location's last scan.
+const ADD_ENTRY: &str = "\
+INSERT INTO entries (location_id, rel_path_raw, path_key, parent_key, kind, size, mtime_ns,
+    hash_full, seen_scan_id)
+SELECT id, ?2, ?3, ?4, ?5, ?6, ?7, CASE WHEN hash_algo = ?9 THEN ?8 END,
+    (SELECT coalesce(max(s.id), 0) FROM scans s WHERE s.location_id = locations.id)
+FROM locations WHERE id = ?1";
+
+/// Actions of a plan that undoing it still has to look at.
+pub(super) const UNDOABLE: &str = concat!(
+    "status IN ('done', 'started', 'copied', 'displacing', 'publishing') AND ",
+    reachable!("plan_actions", "dst_side")
+);
+
+/// Folders that the plan created and that undoing it has not looked at yet.
+const FOLDERS: &str = reachable!("plan_folders", "plan_folders.side_index");
+
+/// Whether a plan is being carried out or taken back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Apply,
+    Undo,
+}
+
+impl Mode {
+    /// Condition for the actions that are left.
+    const fn left(self) -> &'static str {
+        match self {
+            Self::Apply => UNFINISHED,
+            Self::Undo => UNDOABLE,
+        }
+    }
+
+    /// Condition for the created folders that are left.
+    const fn folders_left(self) -> &'static str {
+        match self {
+            Self::Apply => "0",
+            Self::Undo => FOLDERS,
+        }
+    }
+}
+
+/// End of the name of the run that holds what undoing a plan removed.
+pub(crate) const UNDO_SUFFIX: &str = "-undo";
+
+#[derive(Debug)]
+pub(crate) struct Journal {
+    conn: Connection,
+}
+
+/// What is left to do on one side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Pending {
+    pub(crate) side: usize,
+    pub(crate) actions: u64,
+    pub(crate) bytes: u64,
+}
+
+impl Journal {
+    pub(crate) fn open(catalog: &Catalog) -> Result<Self, PlanError> {
+        let conn = catalog.connect()?;
+        // The usual NORMAL can lose the last commits when the power fails.
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        Ok(Self { conn })
+    }
+
+    /// Plans that are being applied or undone, newest first.
+    pub(crate) fn unfinished(&self) -> Result<Vec<PlanId>, PlanError> {
+        self.finish()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM plans WHERE status IN ('applying', 'undoing') ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map([], |row| row.get(0).map(PlanId))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The backups with actions or, when undoing, folders left.
+    pub(crate) fn pending(&self, plan: PlanId, mode: Mode) -> Result<Vec<Pending>, PlanError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT side, sum(actions), sum(bytes) FROM (
+                 SELECT dst_side AS side, 1 AS actions,
+                     CASE WHEN kind IN ('copy', 'replace') THEN src_size ELSE 0 END AS bytes
+                 FROM plan_actions WHERE plan_id = ?1 AND {}
+                 UNION ALL
+                 SELECT side_index, 0, 0 FROM plan_folders WHERE plan_id = ?1 AND {})
+             GROUP BY side ORDER BY side",
+            mode.left(),
+            mode.folders_left()
+        ))?;
+        let rows = stmt.query_map([plan.0], |row| {
+            Ok(Pending {
+                side: row.get(0)?,
+                actions: row.get(1)?,
+                bytes: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The other sides that the unfinished actions read from.
+    pub(crate) fn sources(&self, plan: PlanId) -> Result<Vec<usize>, PlanError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT DISTINCT src_side FROM plan_actions
+             WHERE plan_id = ?1 AND {UNFINISHED} AND src_side IS NOT NULL AND src_side != dst_side"
+        ))?;
+        let rows = stmt.query_map([plan.0], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Marks the plan as being applied or undone and returns the name of its run, which stays the
+    /// same from the first start on.
+    pub(crate) fn begin(&self, plan: PlanId, mode: Mode) -> Result<String, PlanError> {
+        let update = match mode {
+            Mode::Apply => {
+                "UPDATE plans SET status = 'applying', run_id = coalesce(run_id,
+                     strftime('%Y%m%d-%H%M%S-', 'now') || lower(hex(randomblob(4))))
+                 WHERE id = ?1 AND status IN ('draft', 'applying')
+                 RETURNING run_id"
+            }
+            Mode::Undo => {
+                "UPDATE plans SET status = 'undoing'
+                 WHERE id = ?1 AND status IN ('applying', 'applied', 'undoing')
+                 RETURNING run_id"
+            }
+        };
+        self.conn
+            .query_row(update, [plan.0], |row| row.get(0))
+            .optional()?
+            .ok_or(PlanError::NotDraft(plan))
+    }
+
+    /// Marks plans as applied or undone when nothing is left to do, including those whose run died
+    /// just before that. A run that is still going has something left.
+    pub(crate) fn finish(&self) -> Result<(), PlanError> {
+        for (mode, from, to) in [
+            (Mode::Apply, PlanStatus::Applying, PlanStatus::Applied),
+            (Mode::Undo, PlanStatus::Undoing, PlanStatus::Undone),
+        ] {
+            self.conn.execute(
+                &format!(
+                    "UPDATE plans SET status = ?2, finished_at = ?3
+                     WHERE status = ?1 AND NOT EXISTS (
+                         SELECT 1 FROM plan_actions WHERE plan_id = plans.id AND {})
+                       AND NOT EXISTS (
+                         SELECT 1 FROM plan_folders WHERE plan_id = plans.id AND {})",
+                    mode.left(),
+                    mode.folders_left()
+                ),
+                params![from.name(), to.name(), now_ms()],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The plan created these folders on the backup `side`.
+    pub(crate) fn created(
+        &self,
+        plan: PlanId,
+        side: usize,
+        folders: &[RelPath],
+    ) -> Result<(), PlanError> {
+        for folder in folders {
+            self.conn
+                .prepare_cached("INSERT OR IGNORE INTO plan_folders VALUES (?1, ?2, ?3)")?
+                .execute(params![plan.0, side, folder.as_bytes()])?;
+        }
+        Ok(())
+    }
+
+    /// The folders that the plan created on the backup `side`, the innermost first. There are none
+    /// while actions are left to undo, which may still have files in them.
+    pub(crate) fn folders(
+        &self,
+        plan: PlanId,
+        side: usize,
+        encoding: PathEncoding,
+    ) -> Result<Vec<RelPath>, PlanError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT path_raw FROM plan_folders
+             WHERE plan_id = ?1 AND side_index = ?2 AND NOT EXISTS (
+                 SELECT 1 FROM plan_actions WHERE plan_id = ?1 AND dst_side = ?2 AND {UNDOABLE})
+             ORDER BY path_raw DESC"
+        ))?;
+        let rows = stmt.query_map(params![plan.0, side], |row| row.get(0))?;
+        rows.map(|raw| Ok(super::stored_path(encoding, raw?)?))
+            .collect()
+    }
+
+    /// Undoing the plan dealt with a folder it had created: it was `removed`, or it stays.
+    pub(crate) fn folder_settled(
+        &mut self,
+        plan: PlanId,
+        side: usize,
+        location: LocationId,
+        folder: &RelPath,
+        removed: bool,
+    ) -> Result<(), PlanError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM plan_folders WHERE plan_id = ?1 AND side_index = ?2 AND path_raw = ?3",
+            params![plan.0, side, folder.as_bytes()],
+        )?;
+        if removed {
+            let effect = Effect {
+                removed: Some(folder),
+                ..Effect::default()
+            };
+            update_entries(&tx, location, &effect)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The action is about to write a temporary file called `temp`.
+    pub(crate) fn started(&self, action: i64, temp: &str) -> Result<(), PlanError> {
+        self.conn
+            .prepare_cached("UPDATE plan_actions SET status = ?2, temp_name = ?3 WHERE id = ?1")?
+            .execute(params![action, ActionStatus::Started.name(), temp])?;
+        Ok(())
+    }
+
+    /// The temporary file is complete; it and the final file have the state `new`.
+    pub(crate) fn copied(&self, action: i64, new: &FileState) -> Result<(), PlanError> {
+        store_new(&self.conn, action, ActionStatus::Copied, new)
+    }
+
+    /// The next step of the action is `status`.
+    pub(crate) fn step(&self, action: i64, status: ActionStatus) -> Result<(), PlanError> {
+        self.conn
+            .prepare_cached("UPDATE plan_actions SET status = ?2 WHERE id = ?1")?
+            .execute(params![action, status.name()])?;
+        Ok(())
+    }
+
+    /// The action ended with nothing changed: skipped, failed, or planned again.
+    pub(crate) fn unchanged(
+        &self,
+        action: i64,
+        status: ActionStatus,
+        detail: Option<&str>,
+    ) -> Result<(), PlanError> {
+        self.conn
+            .prepare_cached(
+                "UPDATE plan_actions SET status = ?2, detail = ?3, temp_name = NULL,
+                     new_size = NULL, new_mtime_ns = NULL, new_digest = NULL
+                 WHERE id = ?1",
+            )?
+            .execute(params![action, status.name(), detail])?;
+        Ok(())
+    }
+
+    /// The action could not be undone, so what it did is still there.
+    pub(crate) fn kept(
+        &self,
+        action: i64,
+        status: ActionStatus,
+        detail: &str,
+    ) -> Result<(), PlanError> {
+        self.conn
+            .prepare_cached("UPDATE plan_actions SET status = ?2, detail = ?3 WHERE id = ?1")?
+            .execute(params![action, status.name(), detail])?;
+        Ok(())
+    }
+
+    /// The unfinished plan with files in the quarantine of `run` in `location`. The run is the
+    /// plan's own or the one that undoing it makes.
+    pub(crate) fn unfinished_run(
+        &self,
+        location: LocationId,
+        run: &str,
+    ) -> Result<Option<PlanId>, PlanError> {
+        self.finish()?;
+        let run = run.strip_suffix(UNDO_SUFFIX).unwrap_or(run);
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT p.id FROM plans p JOIN plan_sides s ON s.plan_id = p.id
+                 WHERE p.run_id = ?1 AND s.location_id = ?2 AND s.role = 'backup'
+                   AND p.status IN ('applying', 'undoing')",
+                params![run, location.get()],
+                |row| row.get(0).map(PlanId),
+            )
+            .optional()?)
+    }
+
+    /// The effect of finishing the action was taken back.
+    pub(crate) fn undone(
+        &mut self,
+        action: i64,
+        location: LocationId,
+        effect: &Effect<'_>,
+    ) -> Result<(), PlanError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        finish(&tx, action, ActionStatus::Undone)?;
+        update_entries(&tx, location, effect)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Brings the catalog's list of the location's files up to date, without an action.
+    pub(crate) fn changed(
+        &mut self,
+        location: LocationId,
+        effect: &Effect<'_>,
+    ) -> Result<(), PlanError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        update_entries(&tx, location, effect)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Finishes the action and brings the catalog's list of the location's files up to date.
+    pub(crate) fn done(
+        &mut self,
+        action: i64,
+        location: LocationId,
+        effect: &Effect<'_>,
+    ) -> Result<(), PlanError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some((_, new)) = effect.written {
+            store_new(&tx, action, ActionStatus::Done, new)?;
+        } else {
+            finish(&tx, action, ActionStatus::Done)?;
+        }
+        update_entries(&tx, location, effect)?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+/// What a finished action changed in the backup.
+#[derive(Debug, Default)]
+pub(crate) struct Effect<'a> {
+    /// A file or folder that is no longer at this path.
+    pub(crate) removed: Option<&'a RelPath>,
+    /// A file that is at this path now.
+    pub(crate) written: Option<(&'a RelPath, &'a FileState)>,
+    /// A folder that exists now.
+    pub(crate) folder: Option<&'a RelPath>,
+}
+
+fn finish(conn: &Connection, action: i64, status: ActionStatus) -> Result<(), PlanError> {
+    conn.prepare_cached("UPDATE plan_actions SET status = ?2, detail = NULL WHERE id = ?1")?
+        .execute(params![action, status.name()])?;
+    Ok(())
+}
+
+fn update_entries(
+    conn: &Connection,
+    location: LocationId,
+    effect: &Effect<'_>,
+) -> Result<(), PlanError> {
+    if let Some(path) = effect.removed {
+        conn.execute(
+            "DELETE FROM entries WHERE location_id = ?1 AND rel_path_raw = ?2",
+            params![location.get(), path.as_bytes()],
+        )?;
+    }
+    let folders = effect
+        .written
+        .map(|(path, _)| path)
+        .into_iter()
+        .chain(effect.folder);
+    for folder in folders
+        .flat_map(RelPath::ancestors)
+        .chain(effect.folder.cloned())
+    {
+        add_entry(conn, location, &folder, EntryKind::Dir, None)?;
+    }
+    if let Some((path, new)) = effect.written {
+        add_entry(conn, location, path, EntryKind::File, Some(new))?;
+    }
+    Ok(())
+}
+
+fn store_new(
+    conn: &Connection,
+    action: i64,
+    status: ActionStatus,
+    new: &FileState,
+) -> Result<(), PlanError> {
+    conn.prepare_cached(
+        "UPDATE plan_actions
+         SET status = ?2, detail = NULL, new_size = ?3, new_mtime_ns = ?4, new_digest = ?5
+         WHERE id = ?1",
+    )?
+    .execute(params![
+        action,
+        status.name(),
+        new.size,
+        new.mtime_ns,
+        new.digest.as_ref().map(crate::hash::Digest::as_bytes),
+    ])?;
+    Ok(())
+}
+
+/// Lists a folder if it is new, or a file in any case.
+fn add_entry(
+    conn: &Connection,
+    location: LocationId,
+    path: &RelPath,
+    kind: EntryKind,
+    state: Option<&FileState>,
+) -> Result<(), PlanError> {
+    let on_conflict = if state.is_some() {
+        "DO UPDATE SET kind = excluded.kind, size = excluded.size, mtime_ns = excluded.mtime_ns,
+             link_target = NULL, hash_partial = NULL, hash_full = excluded.hash_full"
+    } else {
+        "DO NOTHING"
+    };
+    let key = path.key();
+    let digest = state.and_then(|s| s.digest.as_ref());
+    conn.prepare_cached(&format!(
+        "{ADD_ENTRY} ON CONFLICT (location_id, rel_path_raw) {on_conflict}"
+    ))?
+    .execute(params![
+        location.get(),
+        path.as_bytes(),
+        key.as_str(),
+        key.parent(),
+        kind.name(),
+        state.map_or(0, |s| s.size),
+        state.and_then(|s| s.mtime_ns),
+        digest.map(crate::hash::Digest::as_bytes),
+        digest.map(|d| d.algo().name()),
+    ])?;
+    Ok(())
+}

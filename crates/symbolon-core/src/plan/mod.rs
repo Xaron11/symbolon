@@ -6,6 +6,8 @@
 //! plan from a [`Comparison`](crate::compare::Comparison), and reads, ticks and discards it.
 
 mod build;
+#[cfg(feature = "exec")]
+pub(crate) mod journal;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -241,6 +243,18 @@ names!(ActionStatus, "action status",
     Undone => "undone",
 );
 
+#[cfg(feature = "exec")]
+impl ActionStatus {
+    /// The states of an action that applying the plan still has to deal with.
+    pub(crate) const UNFINISHED: [Self; 5] = [
+        Self::Planned,
+        Self::Started,
+        Self::Copied,
+        Self::Displacing,
+        Self::Publishing,
+    ];
+}
+
 /// What to know about an [`Action`]: why it is unticked, or what the problem is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Note {
@@ -377,6 +391,8 @@ pub struct PlanInfo {
     pub finished_at: Option<SystemTime>,
     /// Hash algorithm of its digests.
     pub hash_algo: HashAlgo,
+    /// Whether copies get the permissions of the source file.
+    pub permissions: bool,
     /// The sides, in the order of the comparison it was made from.
     pub sides: Vec<PlanSide>,
     /// Totals per backup and kind; kinds without actions are left out.
@@ -496,10 +512,11 @@ impl Plans {
     /// [`PlanError::NotFound`], a database error, or [`CatalogError::Corrupt`] for unreadable
     /// rows.
     pub fn get(&self, id: PlanId) -> Result<PlanInfo, PlanError> {
-        let (created_at, status, run_id, finished_at, hash_algo) = self
+        let (created_at, status, run_id, finished_at, hash_algo, permissions) = self
             .conn
             .prepare_cached(
-                "SELECT created_at, status, run_id, finished_at, hash_algo FROM plans WHERE id = ?1",
+                "SELECT created_at, status, run_id, finished_at, hash_algo, permissions
+                 FROM plans WHERE id = ?1",
             )?
             .query_row([id.0], |row| {
                 Ok((
@@ -508,6 +525,7 @@ impl Plans {
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, Option<i64>>(3)?,
                     row.get::<_, String>(4)?,
+                    row.get(5)?,
                 ))
             })
             .optional()?
@@ -519,6 +537,7 @@ impl Plans {
             run_id,
             finished_at: finished_at.map(ms_to_system_time),
             hash_algo: parse_algo(id, &hash_algo)?,
+            permissions,
             sides: self.sides(id)?,
             totals: self.totals(id)?,
         })
@@ -569,6 +588,30 @@ impl Plans {
             .map(|action| action.into_action(&context))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(PageOf { items, next })
+    }
+
+    /// Up to `limit` actions on one backup that undoing the plan has to look at, newest first,
+    /// with their positions; only those before the position `before`.
+    #[cfg(feature = "exec")]
+    pub(crate) fn undoable(
+        &self,
+        id: PlanId,
+        side: usize,
+        before: i64,
+        limit: u32,
+    ) -> Result<Vec<(i64, Action)>, PlanError> {
+        let context = self.context(id)?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {ACTION_COLUMNS} FROM plan_actions
+             WHERE plan_id = ?1 AND {} AND dst_side = ?2 AND seq < ?3 ORDER BY seq DESC LIMIT ?4",
+            journal::UNDOABLE
+        ))?;
+        let rows = stmt.query_map(params![id.0, side, before, limit], RawAction::from_row)?;
+        rows.map(|raw| {
+            let raw = raw?;
+            Ok((raw.seq, raw.into_action(&context)?))
+        })
+        .collect()
     }
 
     /// Ticks or unticks the `selection` of a draft and returns how many actions changed.

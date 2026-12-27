@@ -47,6 +47,12 @@ pub enum Whereabouts {
         /// The stored root.
         root: PathBuf,
     },
+    /// The stored root does not hold the location's ID (ADR-0028): another share or drive, or
+    /// one that is not mounted. Only for locations without a device fingerprint.
+    WrongMarker {
+        /// The stored root.
+        root: PathBuf,
+    },
     /// Neither the stored root nor the device can be found.
     Missing(PathBuf),
     /// An imported or foreign location: its files are on another computer.
@@ -83,6 +89,8 @@ impl Catalog {
         else {
             return Ok(if !is_dir {
                 Whereabouts::Missing(root.clone())
+            } else if location.marker.is_some() {
+                Self::check_marker(location, root)?
             } else if is_empty(root) && self.has_entries(location)? {
                 Whereabouts::LooksUnmounted { root: root.clone() }
             } else {
@@ -143,11 +151,12 @@ impl Catalog {
         let mut root_raw = Vec::new();
         pathkey::push_native(&mut root_raw, root.as_os_str());
         self.connect()?.execute(
-            "UPDATE locations SET root_raw = ?2, fingerprint = ?3 WHERE id = ?1",
+            "UPDATE locations SET root_raw = ?2, fingerprint = ?3, marker = ?4 WHERE id = ?1",
             params![
                 location.id.get(),
                 root_raw,
-                fingerprint.as_ref().map(Fingerprint::as_str)
+                fingerprint.as_ref().map(Fingerprint::as_str),
+                marker_at(&root)?
             ],
         )?;
         self.location(label)
@@ -178,6 +187,16 @@ impl Catalog {
         Ok(())
     }
 
+    fn check_marker(location: &Location, root: &Path) -> Result<Whereabouts, CatalogError> {
+        // A build that cannot apply plans cannot read the ID either.
+        if cfg!(feature = "exec") && marker_at(root)? != location.marker {
+            return Ok(Whereabouts::WrongMarker {
+                root: root.to_path_buf(),
+            });
+        }
+        Ok(Whereabouts::Here(root.to_path_buf()))
+    }
+
     fn has_entries(&self, location: &Location) -> Result<bool, CatalogError> {
         Ok(self.connect_read_only()?.query_row(
             "SELECT EXISTS (SELECT 1 FROM entries WHERE location_id = ?1)",
@@ -189,6 +208,24 @@ impl Catalog {
     pub(crate) fn fingerprint_of(&self, root: &Path) -> Result<Option<Fingerprint>, CatalogError> {
         identity::fingerprint(root, &*self.volumes).map_err(io_error)
     }
+}
+
+/// The location ID in `root`, if there is one.
+#[cfg(feature = "exec")]
+fn marker_at(root: &Path) -> Result<Option<String>, CatalogError> {
+    crate::exec::read_marker(root).map_err(|source| CatalogError::Io {
+        context: format!("cannot read the location ID in {}", root.display()),
+        source,
+    })
+}
+
+#[cfg(not(feature = "exec"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the same signature as with `exec`"
+)]
+fn marker_at(_root: &Path) -> Result<Option<String>, CatalogError> {
+    Ok(None)
 }
 
 /// Whether `dir` can be listed and holds nothing.
