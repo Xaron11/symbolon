@@ -72,6 +72,11 @@ fn every_fixture_opens_and_keeps_its_data() {
             assert_eq!(target, b"a.jpg", "v{version} lost a link target");
         }
 
+        let plans: i64 = conn
+            .query_row("SELECT count(*) FROM plan_actions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(plans, i64::from(version >= 5), "v{version} lost its plan");
+
         let backup = dir.path().join(format!("catalog.db.v{version}.bak"));
         assert_eq!(
             backup.exists(),
@@ -105,6 +110,12 @@ fn write_fixture() {
              VALUES (1, CAST('latest' AS BLOB), 'latest', '', 'symlink', 5, 1795000000000000000, 1, CAST('a.jpg' AS BLOB));
          INSERT INTO scan_warnings (scan_id, rel_path_raw, kind, message)
              VALUES (1, CAST('2024/locked' AS BLOB), 'permission', 'Permission denied (os error 13)');
+         UPDATE locations SET marker = '00000000000000000000000000000001';
+         INSERT INTO plans (id, created_at, status, hash_algo) VALUES (1, 1795000000000, 'draft', 'blake3');
+         INSERT INTO plan_sides (plan_id, side_index, location_id, label, root_raw, path_encoding, subpath_raw, role)
+             VALUES (1, 0, 1, 'fixture', CAST('/fixture/photos' AS BLOB), 'posix', x'', 'backup');
+         INSERT INTO plan_actions (plan_id, seq, kind, ticked, dst_side, dst_path_raw, old_size)
+             VALUES (1, 0, 'quarantine', 0, 0, CAST('2024/a.jpg' AS BLOB), 1024);
          PRAGMA journal_mode = DELETE;
          VACUUM;",
     )

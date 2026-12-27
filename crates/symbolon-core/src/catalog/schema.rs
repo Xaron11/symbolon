@@ -2,7 +2,7 @@
 //!
 //! Never edit a released migration; add a new one and a fixture (`docs/schema.md`).
 
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
 
 /// Schema version this build creates and understands.
 #[expect(
@@ -106,4 +106,66 @@ CREATE TABLE adb_locations (
 /// `readlink` returns them. NULL for other kinds and for targets not read yet.
 const V4: &str = r"
 ALTER TABLE entries ADD COLUMN link_target BLOB;
+";
+
+/// Plans and their actions, which are also the journal of applying them (ADR-0028). Plans outlive
+/// their locations, so sides keep a copy of what identifies them. `marker` is the location ID
+/// that a location's root is expected to hold.
+const V5: &str = r"
+ALTER TABLE locations ADD COLUMN marker TEXT;
+
+CREATE TABLE plans (
+    id INTEGER PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    status TEXT NOT NULL
+        CHECK (status IN ('draft', 'applying', 'applied', 'undoing', 'undone', 'discarded')),
+    run_id TEXT,
+    finished_at INTEGER,
+    hash_algo TEXT NOT NULL CHECK (hash_algo IN ('blake3', 'xxh3', 'sha256'))
+) STRICT;
+
+CREATE TABLE plan_sides (
+    plan_id INTEGER NOT NULL REFERENCES plans (id) ON DELETE CASCADE,
+    side_index INTEGER NOT NULL,
+    location_id INTEGER REFERENCES locations (id) ON DELETE SET NULL,
+    label TEXT NOT NULL,
+    root_raw BLOB NOT NULL,
+    path_encoding TEXT NOT NULL CHECK (path_encoding IN ('posix', 'wtf8')),
+    subpath_raw BLOB NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('source', 'backup', 'compare')),
+    PRIMARY KEY (plan_id, side_index)
+) STRICT;
+
+CREATE TABLE plan_actions (
+    id INTEGER PRIMARY KEY,
+    plan_id INTEGER NOT NULL REFERENCES plans (id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    kind TEXT NOT NULL
+        CHECK (kind IN ('mkdir', 'copy', 'replace', 'move', 'quarantine', 'problem')),
+    ticked INTEGER NOT NULL CHECK (ticked IN (0, 1)),
+    note TEXT,
+    src_side INTEGER,
+    src_path_raw BLOB,
+    src_size INTEGER,
+    src_mtime_ns INTEGER,
+    src_digest BLOB,
+    dst_side INTEGER NOT NULL,
+    dst_path_raw BLOB NOT NULL,
+    old_size INTEGER,
+    old_mtime_ns INTEGER,
+    old_digest BLOB,
+    status TEXT NOT NULL DEFAULT 'planned'
+        CHECK (status IN ('planned', 'started', 'copied', 'displacing', 'publishing', 'done',
+            'skipped', 'failed', 'undone')),
+    temp_name TEXT,
+    new_size INTEGER,
+    new_mtime_ns INTEGER,
+    new_digest BLOB,
+    detail TEXT,
+    UNIQUE (plan_id, seq),
+    CHECK (kind != 'problem' OR ticked = 0)
+) STRICT;
+
+CREATE INDEX plan_actions_status ON plan_actions (plan_id, status);
+CREATE INDEX plan_actions_target ON plan_actions (dst_path_raw);
 ";

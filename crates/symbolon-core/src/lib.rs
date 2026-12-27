@@ -24,6 +24,7 @@
 //! | [`query`]     | `Query`: browse, search, duplicates, scan history; paginated            |
 //! | [`compare`]   | `Comparison` of two or more sides: categories, summary, rows, resolving |
 //! | [`catalog`]   | SQLite catalog: opening, migrations, locations, export and import       |
+//! | [`plan`]      | Reviewable lists of changes that make backups match a source (M7)       |
 //! | [`pathkey`]   | Lossless relative paths and normalized matching keys                    |
 //! | [`hash`]      | Hash algorithms, streaming full digests and partial digests             |
 //! | [`identity`]  | Device fingerprints: finding a location's device again                  |
@@ -31,7 +32,7 @@
 //! | [`transport`] | `AndroidTransport` over `adb` (feature `android-adb`)                   |
 //! | `agent`       | Host–agent protocol for the Android agent (feature `agent-protocol`)    |
 //!
-//! _(planned)_ `plan`: write operations (M7). See the book chapter *Architecture* in `docs/`.
+//! See the book chapter *Architecture* in `docs/`.
 //!
 //! # Guarantees
 //!
@@ -49,6 +50,7 @@ pub mod compare;
 pub mod hash;
 pub mod identity;
 pub mod pathkey;
+pub mod plan;
 pub mod query;
 pub mod scan;
 pub mod source;

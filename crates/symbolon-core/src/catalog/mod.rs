@@ -406,7 +406,7 @@ fn validate_label(label: &str) -> Result<(), CatalogError> {
 }
 
 /// Human-readable form of a raw absolute path, escaping like [`pathkey::PathKey`].
-fn display_raw(encoding: PathEncoding, raw: &[u8]) -> String {
+pub(crate) fn display_raw(encoding: PathEncoding, raw: &[u8]) -> String {
     let stripped: Vec<u8> = raw.iter().copied().skip_while(|&b| b == b'/').collect();
     let prefix = &raw[..raw.len() - stripped.len()];
     pathkey::RelPath::from_raw(encoding, stripped).map_or_else(
