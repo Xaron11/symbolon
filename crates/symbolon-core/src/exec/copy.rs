@@ -75,7 +75,7 @@ impl Side<'_> {
     ) -> Result<(FileState, bool), Stop> {
         let failed = |context| move |source| Stop::Failed { context, source };
         let mut copy = dir
-            .create_new(temp)
+            .create_new(temp, self.run.permissions)
             .map_err(failed("cannot create a file in the backup"))?;
         let written = self.hash(source, Some(&copy), expected.size, "cannot copy the file")?;
         let written = written.ok_or_else(changed)?;

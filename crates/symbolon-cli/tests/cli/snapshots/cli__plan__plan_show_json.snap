@@ -1,0 +1,124 @@
+---
+source: crates/symbolon-cli/tests/cli/plan.rs
+expression: env.ok(args)
+---
+{
+  "plan": {
+    "id": 1,
+    "status": "draft",
+    "created_at": "[TIME]",
+    "finished_at": null,
+    "run_id": null,
+    "hash_algo": "blake3",
+    "permissions": false
+  },
+  "sides": [
+    {
+      "label": "src",
+      "root": "[TMP]/src",
+      "subpath": "",
+      "role": "source"
+    },
+    {
+      "label": "bak",
+      "root": "[TMP]/bak",
+      "subpath": "",
+      "role": "backup"
+    }
+  ],
+  "totals": [
+    {
+      "backup": "bak",
+      "change": "move",
+      "actions": 1,
+      "bytes": 12,
+      "ticked": 1,
+      "ticked_bytes": 12
+    },
+    {
+      "backup": "bak",
+      "change": "replace",
+      "actions": 1,
+      "bytes": 11,
+      "ticked": 1,
+      "ticked_bytes": 11
+    },
+    {
+      "backup": "bak",
+      "change": "copy",
+      "actions": 1,
+      "bytes": 3,
+      "ticked": 1,
+      "ticked_bytes": 3
+    },
+    {
+      "backup": "bak",
+      "change": "remove",
+      "actions": 1,
+      "bytes": 9,
+      "ticked": 0,
+      "ticked_bytes": 0
+    }
+  ],
+  "space": [
+    {
+      "backup": "bak",
+      "copy_bytes": 14,
+      "free_bytes": [FREE]
+    }
+  ],
+  "actions": [
+    {
+      "id": 1,
+      "change": "move",
+      "ticked": true,
+      "status": "planned",
+      "backup": "bak",
+      "path": "photos/beach.jpg",
+      "source": "bak",
+      "source_path": "old/beach.jpg",
+      "size": 12,
+      "note": null,
+      "detail": null
+    },
+    {
+      "id": 2,
+      "change": "replace",
+      "ticked": true,
+      "status": "planned",
+      "backup": "bak",
+      "path": "changed.txt",
+      "source": "src",
+      "source_path": "changed.txt",
+      "size": 11,
+      "note": null,
+      "detail": null
+    },
+    {
+      "id": 3,
+      "change": "copy",
+      "ticked": true,
+      "status": "planned",
+      "backup": "bak",
+      "path": "new/file.txt",
+      "source": "src",
+      "source_path": "new/file.txt",
+      "size": 3,
+      "note": null,
+      "detail": null
+    },
+    {
+      "id": 4,
+      "change": "remove",
+      "ticked": false,
+      "status": "planned",
+      "backup": "bak",
+      "path": "extra.txt",
+      "source": null,
+      "source_path": null,
+      "size": 9,
+      "note": null,
+      "detail": null
+    }
+  ]
+}

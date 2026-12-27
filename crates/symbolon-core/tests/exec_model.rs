@@ -121,6 +121,7 @@ proptest! {
         let roles = [Role::Source, Role::Backup, Role::Backup];
         let plan = match plans.create(&cmp, &roles, PlanOptions::default()) {
             Err(PlanError::SourceEmpty { .. }) if trees[0].is_empty() => return Ok(()),
+            Err(PlanError::NothingToPlan) => return Ok(()),
             plan => plan.unwrap(),
         };
         let actions = plans

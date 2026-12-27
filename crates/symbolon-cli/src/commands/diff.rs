@@ -18,7 +18,7 @@ use super::{follow, open_catalog};
 use crate::cli::{DiffArgs, Global};
 use crate::exit::Exit;
 use crate::interrupt;
-use crate::output::{self, Format};
+use crate::output::{self, Format, nested};
 use crate::progress::Progress;
 
 const PAGE: u32 = 1000;
@@ -360,12 +360,6 @@ fn side_names(cmp: &Comparison) -> Vec<String> {
         .iter()
         .map(|info| info.side.to_string())
         .collect()
-}
-
-/// Pretty JSON nested `depth` levels deep.
-fn nested(value: &impl Serialize, depth: usize) -> serde_json::Result<String> {
-    let text = serde_json::to_string_pretty(value)?;
-    Ok(text.replace('\n', &format!("\n{}", "  ".repeat(depth))))
 }
 
 /// One document, rows written page by page so large comparisons never sit in memory.

@@ -127,9 +127,9 @@ fn after_applying_everything_a_new_plan_is_empty() {
     assert_eq!(f.info(plan).status, PlanStatus::Applied);
     assert_eq!(f.files("bak"), f.files("src"));
     assert!(f.root("bak").join("empty/dir").is_dir());
-    assert_eq!(f.kinds(f.plan()), []);
+    assert!(f.nothing_differs());
     f.scan("bak");
-    assert_eq!(f.kinds(f.plan()), []);
+    assert!(f.nothing_differs());
 }
 
 #[test]

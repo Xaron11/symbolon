@@ -1,0 +1,9 @@
+---
+source: crates/symbolon-cli/tests/cli/plan.rs
+expression: env.ok(args)
+---
+id,change,ticked,status,backup,path,source,source_path,size,note,detail
+1,move,true,planned,bak,photos/beach.jpg,bak,old/beach.jpg,12,,
+2,replace,true,planned,bak,changed.txt,src,changed.txt,11,,
+3,copy,true,planned,bak,new/file.txt,src,new/file.txt,3,,
+4,remove,false,planned,bak,extra.txt,,,9,,

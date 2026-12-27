@@ -4,6 +4,8 @@ use std::fmt;
 use std::process::ExitCode;
 
 use symbolon_core::catalog::TransferError;
+use symbolon_core::exec::ExecError;
+use symbolon_core::plan::PlanError;
 use symbolon_core::scan::ScanError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,6 +13,8 @@ pub(crate) enum Exit {
     Success,
     /// `diff` found differences.
     Differences,
+    /// A plan or a quarantine was not dealt with completely.
+    Incomplete,
     Error,
     /// Refused until the user chooses, for example with a flag.
     Refused,
@@ -22,7 +26,7 @@ impl From<Exit> for ExitCode {
     fn from(exit: Exit) -> Self {
         Self::from(match exit {
             Exit::Success => 0,
-            Exit::Differences => 1,
+            Exit::Differences | Exit::Incomplete => 1,
             Exit::Error => 3,
             Exit::Refused => 4,
             Exit::Interrupted => 130,
@@ -48,6 +52,20 @@ impl Exit {
                 || matches!(
                     cause.downcast_ref::<TransferError>(),
                     Some(TransferError::Busy(_) | TransferError::Conflict(_))
+                )
+                || matches!(
+                    cause.downcast_ref::<ExecError>(),
+                    Some(
+                        ExecError::NeedsConfirmation { .. }
+                            | ExecError::NotHere { .. }
+                            | ExecError::Busy { .. }
+                            | ExecError::Unfinished { .. }
+                            | ExecError::PlanChanged(_)
+                    )
+                )
+                || matches!(
+                    cause.downcast_ref::<PlanError>(),
+                    Some(PlanError::LooksUnmounted { .. })
                 )
         });
         if refused { Self::Refused } else { Self::Error }

@@ -9,6 +9,7 @@ mod dupes;
 mod generate;
 mod location;
 mod phones;
+mod plan;
 mod scan;
 mod transfer;
 mod workflow;

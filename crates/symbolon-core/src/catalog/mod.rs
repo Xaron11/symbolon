@@ -560,7 +560,7 @@ impl LocationRoot {
 }
 
 /// `\\?\C:\dir` → `C:\dir`; other paths (including `\\?\UNC\…`) unchanged.
-fn strip_verbatim(path: &str) -> &str {
+pub(crate) fn strip_verbatim(path: &str) -> &str {
     match path.strip_prefix(r"\\?\") {
         Some(rest) if rest.as_bytes().get(1..3) == Some(b":\\") => rest,
         _ => path,

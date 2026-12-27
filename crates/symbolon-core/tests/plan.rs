@@ -133,6 +133,23 @@ fn actions_are_filtered_and_paged_by_cursor_and_offset() {
     let none = ActionFilter::default().statuses([ActionStatus::Done]);
     assert_eq!(s.actions(&none), []);
     assert_eq!(s.actions(&ActionFilter::default().side(0)), []);
+    let under = |prefix: &str| s.actions(&ActionFilter::default().under(prefix)).len();
+    // `trip-2` is not beneath `trip`, and nothing has a key with a broken escape.
+    assert_eq!((under("backup/trip"), under("backup/tri")), (2, 0));
+    assert_eq!(
+        (under(""), under("%zz")),
+        (s.actions(&ActionFilter::default()).len(), 0)
+    );
+}
+
+#[test]
+fn roots_are_shown_without_the_windows_prefix() {
+    let s = stored();
+    sql(
+        &s.catalog,
+        r"UPDATE plan_sides SET path_encoding = 'wtf8', root_raw = CAST('\\?\C:\data' AS BLOB)",
+    );
+    assert_eq!(s.plans.get(PLAN).unwrap().sides[0].root, r"C:\data");
 }
 
 #[test]
@@ -493,15 +510,16 @@ mod create {
         f.location_with("bak", HashPolicy::Lazy, &[("a", "1")]);
         assert_eq!(f.planned_pair(), ["- problem 0:a -> 1:a (unverified)"]);
         let fast = CompareOptions::default().assume_equal_within(Duration::ZERO);
-        let plan = f
-            .create_with(
-                &["src", "bak"],
-                &SOURCE_TO_BACKUP,
-                PlanOptions::default(),
-                fast,
-            )
-            .unwrap();
-        assert_eq!(f.actions(plan), []);
+        let plan = f.create_with(
+            &["src", "bak"],
+            &SOURCE_TO_BACKUP,
+            PlanOptions::default(),
+            fast,
+        );
+        assert!(matches!(plan, Err(PlanError::NothingToPlan)));
+        // Nor is an empty plan left in the catalog.
+        let plans = Plans::open(&f.catalog).unwrap();
+        assert_eq!(plans.list(&Page::first(10)).unwrap().items.len(), 1);
     }
 
     #[test]

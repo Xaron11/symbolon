@@ -115,7 +115,7 @@ impl Dir {
     }
 
     /// Creates the file `name` for writing and reading back; fails if anything has the name.
-    pub(crate) fn create_new(&self, name: &OsStr) -> io::Result<File> {
+    pub(crate) fn create_new(&self, name: &OsStr, _private: bool) -> io::Result<File> {
         OpenOptions::new()
             .read(true)
             .write(true)
@@ -124,9 +124,9 @@ impl Dir {
     }
 
     /// Opens the file `name` for adding to its end, creating it if it is missing.
+    /// It cannot be read: the network folders of GNOME refuse that for such a file.
     pub(crate) fn append(&self, name: &OsStr) -> io::Result<File> {
         let file = OpenOptions::new()
-            .read(true)
             .append(true)
             .create(true)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)

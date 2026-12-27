@@ -103,20 +103,25 @@ impl Env {
     /// Runs `symbolon` with `args`, the catalog passed through `SYMBOLON_CATALOG` and stdin
     /// closed (not a terminal).
     pub(crate) fn run(&self, args: &[&str]) -> Run {
-        let output = Command::new(env!("CARGO_BIN_EXE_symbolon"))
-            .args(args)
-            .env("SYMBOLON_CATALOG", &self.catalog)
-            .env("SYMBOLON_TEST_MOUNTS", &self.mounts)
-            .env("SYMBOLON_ADB", &self.adb)
-            .env_remove("SYMBOLON_AGENT")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+        let output = self.command(args).output().unwrap();
         Run {
             code: output.status.code().unwrap(),
             stdout: self.redact(&String::from_utf8(output.stdout).unwrap()),
             stderr: self.redact(&String::from_utf8(output.stderr).unwrap()),
         }
+    }
+
+    /// What [`Env::run`] runs.
+    pub(crate) fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_symbolon"));
+        command
+            .args(args)
+            .env("SYMBOLON_CATALOG", &self.catalog)
+            .env("SYMBOLON_TEST_MOUNTS", &self.mounts)
+            .env("SYMBOLON_ADB", &self.adb)
+            .env_remove("SYMBOLON_AGENT")
+            .stdin(Stdio::null());
+        command
     }
 
     /// Runs and expects exit code 0, returning stdout.

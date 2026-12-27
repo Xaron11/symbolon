@@ -131,12 +131,12 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = Dir::open(root.path(), Path::new(""), false).unwrap();
         assert_eq!(dir.stat(name("a")).unwrap(), None);
-        dir.create_new(name("a"))
+        dir.create_new(name("a"), false)
             .unwrap()
             .write_all(b"abc")
             .unwrap();
         assert_eq!(
-            dir.create_new(name("a")).unwrap_err().kind(),
+            dir.create_new(name("a"), false).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
         );
         let found = dir.stat(name("a")).unwrap().unwrap();
@@ -192,7 +192,7 @@ mod tests {
         let target = elsewhere.path().join("new");
         symlink(&target, root.path().join("file")).unwrap();
         let dir = Dir::open(root.path(), Path::new(""), false).unwrap();
-        assert!(dir.create_new(name("file")).is_err());
+        assert!(dir.create_new(name("file"), false).is_err());
         assert_eq!(
             dir.stat(name("file")).unwrap().unwrap().kind,
             EntryKind::Symlink

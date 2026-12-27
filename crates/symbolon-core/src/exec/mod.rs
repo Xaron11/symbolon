@@ -16,21 +16,22 @@ mod undo;
 
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use crossbeam_channel::Receiver;
 
 use crate::catalog::{Catalog, CatalogError, Location, Whereabouts};
-use crate::plan::journal::{Journal, Mode, Pending};
-use crate::plan::{ActionStatus, PlanError, PlanId, PlanInfo, PlanStatus, Plans};
+use crate::plan::journal::{Journal, Mode, Pending, Stamp};
+use crate::plan::{ActionStatus, PlanError, PlanId, PlanInfo, PlanStatus, PlanTotals, Plans};
 use crate::scan::Control;
 use crate::scan::lock::LocationLock;
 
 pub(crate) use self::marker::read_marker;
 pub use self::quarantine::{
     LeftFile, QuarantineRun, QuarantineSummary, empty_quarantine, quarantine_runs, restore_run,
+    unfinished_run,
 };
 
 const EVENT_BUFFER: usize = 1024;
@@ -74,6 +75,9 @@ pub enum ExecError {
     /// The plan was discarded or undone.
     #[error("plan {0} can no longer be applied")]
     NotDraft(PlanId),
+    /// Other changes are ticked than those the user agreed to; see [`ExecOptions::agreed`].
+    #[error("plan {0} was changed meanwhile; look at it again")]
+    PlanChanged(PlanId),
     /// The location's quarantine has no run of this name.
     #[error("the quarantine of {label:?} has no run {run_id:?}")]
     NoSuchRun {
@@ -144,6 +148,7 @@ type CheckpointFn = dyn Fn(&str, Checkpoint) -> Result<(), Fault> + Send + Sync;
 #[derive(Clone, Default)]
 pub struct ExecOptions {
     confirmed: Vec<String>,
+    agreed: Option<Stamp>,
     checkpoint: Option<Arc<CheckpointFn>>,
 }
 
@@ -164,6 +169,14 @@ impl ExecOptions {
         self
     }
 
+    /// Only apply the plan if exactly the actions that `remaining` was read from are left.
+    /// Otherwise [`Executor::start`] fails with [`ExecError::PlanChanged`].
+    #[must_use]
+    pub fn agreed(mut self, remaining: &Remaining) -> Self {
+        self.agreed = Some(remaining.stamp.clone());
+        self
+    }
+
     /// Calls `checkpoint` with the backup's label at each step.
     #[doc(hidden)]
     #[must_use]
@@ -174,6 +187,15 @@ impl ExecOptions {
         self.checkpoint = Some(Arc::new(checkpoint));
         self
     }
+}
+
+/// What applying a plan would still do. See [`Executor::remaining`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Remaining {
+    /// Ticked actions that are left, per backup and kind.
+    pub totals: Vec<PlanTotals>,
+    stamp: Stamp,
 }
 
 /// A backup that was given up on; its remaining actions stay planned.
@@ -205,6 +227,8 @@ pub struct ExecSummary {
     pub cancelled: bool,
     /// Backups that were given up on.
     pub stopped: Vec<StoppedSide>,
+    /// Empty folders that undoing could not remove, as `label:path`.
+    pub left_folders: Vec<LeftFile>,
 }
 
 /// Something that happened while applying a plan. Delivery is best-effort except for
@@ -268,7 +292,8 @@ impl Executor {
     /// Takes back what applying `plan` did, or continues an undo that stopped early.
     ///
     /// Old versions, moved and removed files return to their places, and copied files move to
-    /// quarantine. Files that changed since then are left alone. Folders stay. A plan that is
+    /// quarantine. Files that changed since then are left alone. Folders that
+    /// the plan created are removed if they are empty. A plan that is
     /// being undone cannot be applied again, also if it had stopped before doing anything.
     ///
     /// # Errors
@@ -293,10 +318,18 @@ fn launch(
     let plans = Plans::open(catalog)?;
     let (info, pending) = startable(&plans, &journal, plan, mode)?;
 
-    let mut backups = Vec::new();
+    // Several folders of one location share its lock and take turns.
+    let mut backups: Vec<Vec<Place>> = Vec::new();
     let mut locks = Vec::new();
     for side in &pending {
         let place = Place::find(catalog, &info, side.side)?;
+        if let Some(places) = backups
+            .iter_mut()
+            .find(|places| places.iter().any(|p| p.location.id == place.location.id))
+        {
+            places.push(place);
+            continue;
+        }
         let Location {
             fingerprint,
             marker,
@@ -310,7 +343,7 @@ fn launch(
             });
         }
         locks.push(place.lock(catalog)?);
-        backups.push(place);
+        backups.push(vec![place]);
     }
     let sources = match mode {
         Mode::Apply => journal.sources(plan)?,
@@ -324,12 +357,15 @@ fn launch(
     let (info, pending) = startable(&plans, &journal, plan, mode)?;
 
     if mode == Mode::Apply {
-        for place in &mut backups {
+        for place in backups.iter_mut().flatten() {
+            place.location = catalog.location(&place.location.label)?;
             marker::ensure_marker(catalog, &place.location, &place.root)?;
             place.location = catalog.location(&place.location.label)?;
         }
     }
-    let id = journal.begin(plan, mode)?;
+    let id = journal
+        .begin(plan, mode, options.agreed.as_ref())?
+        .ok_or(ExecError::PlanChanged(plan))?;
 
     let (sender, events) = crossbeam_channel::bounded(EVENT_BUFFER);
     let control = Arc::new(Control::default());
@@ -379,6 +415,33 @@ fn launch(
 }
 
 impl Executor {
+    /// What [`Executor::start`] would still do for `plan`: nothing for a plan that cannot be applied,
+    /// and nothing on backups that were removed from the catalog.
+    ///
+    /// # Errors
+    ///
+    /// A catalog error.
+    pub fn remaining(catalog: &Catalog, plan: PlanId) -> Result<Remaining, ExecError> {
+        let journal = Journal::open(catalog)?;
+        journal.finish()?;
+        // The stamp comes first: if the plan changes in between, it is not the one that was shown.
+        let stamp = journal.stamp(plan)?;
+        let totals = match Plans::open(catalog)?.get(plan)?.status {
+            PlanStatus::Draft | PlanStatus::Applying => journal.left(plan, Mode::Apply)?,
+            _ => Vec::new(),
+        };
+        Ok(Remaining { totals, stamp })
+    }
+
+    /// The actions that [`Executor::undo`] would still take back, per backup and kind.
+    ///
+    /// # Errors
+    ///
+    /// A catalog error.
+    pub fn undoable(catalog: &Catalog, plan: PlanId) -> Result<Vec<PlanTotals>, ExecError> {
+        Ok(Journal::open(catalog)?.left(plan, Mode::Undo)?)
+    }
+
     /// Plans that were started and have actions left, newest first: they stopped early, or are
     /// being applied right now. [`Executor::start`] continues them.
     ///
@@ -387,6 +450,20 @@ impl Executor {
     /// A catalog error.
     pub fn unfinished(catalog: &Catalog) -> Result<Vec<PlanId>, ExecError> {
         Ok(Journal::open(catalog)?.unfinished()?)
+    }
+}
+
+/// Free space for new files on the filesystem of `root`, in bytes; `None` if unknown.
+pub fn free_space(root: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let stat = rustix::fs::statvfs(root).ok()?;
+        Some(stat.f_bavail.saturating_mul(stat.f_frsize))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        None
     }
 }
 

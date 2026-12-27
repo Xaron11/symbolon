@@ -30,18 +30,18 @@ Spec §10 sketches the `symbolon` commands and asks for stable exit codes, `--js
 
 **Exit codes.**
 
-| Code | Meaning                                                                                          |
-| ---- | ------------------------------------------------------------------------------------------------ |
-| 0    | Success. For `diff`: every compared file is identical.                                           |
-| 1    | `diff` found differences (any category other than identical), like `diff(1)`.                    |
-| 2    | Usage error: unknown option, missing argument (clap's code).                                     |
-| 3    | Runtime error: I/O, a corrupt or too-new catalog, an unknown label.                              |
-| 4    | Refused until the user chooses: an import conflict (ADR-0005), a location already being scanned. |
-| 130  | Interrupted by Ctrl-C after cleaning up.                                                         |
+| Code | Meaning                                                                                                                                                                                             |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | Success. For `diff`: every compared file is identical.                                                                                                                                              |
+| 1    | `diff` found differences (any category other than identical), like `diff(1)`. For `plan apply`, `plan undo` and `quarantine`: some files were left alone, failed, or a backup was given up on (M7). |
+| 2    | Usage error: unknown option, missing argument (clap's code).                                                                                                                                        |
+| 3    | Runtime error: I/O, a corrupt or too-new catalog, an unknown label.                                                                                                                                 |
+| 4    | Refused until the user chooses: an import conflict (ADR-0005), a location already being scanned. For writes (M7): a missing `--yes`, a backup that is not connected or in use.                      |
+| 130  | Interrupted by Ctrl-C after cleaning up.                                                                                                                                                            |
 
 **Ctrl-C.** The first Ctrl-C cancels the running scan or hashing through core's cancellation and waits for it to stop, which records a `cancelled` scan and keeps every hash already stored. A second Ctrl-C exits at once; the catalog stays consistent because every write is a transaction, and the scan is marked `interrupted` on the next open.
 
-**Confirmations.** A destructive command (`location remove`) asks on a terminal and requires `--yes` otherwise; it never reads stdin when stdin is not a terminal.
+**Confirmations.** A destructive command (`location remove`) asks on a terminal and requires `--yes` otherwise; it never reads stdin when stdin is not a terminal. `plan apply` only shows what it would do unless `--apply` is given, and then asks like the others; `--yes` answers its questions but never adds changes that the user left out ([ADR-0028](0028-safe-writes.md)).
 
 ## Consequences
 

@@ -177,7 +177,7 @@ fn follow(
 
 /// A path as `location list` shows roots: without Windows' `\\?\` prefix, control
 /// characters escaped.
-fn shown(path: &Path) -> String {
+pub(super) fn shown(path: &Path) -> String {
     let display = LocationRoot::Local(path.to_path_buf()).display();
     output::printable(&display).into_owned()
 }

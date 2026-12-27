@@ -19,7 +19,9 @@ use rusqlite::{
     Connection, OptionalExtension as _, Transaction, TransactionBehavior, params, params_from_iter,
 };
 
-use crate::catalog::{Catalog, CatalogError, LocationId, display_raw, ms_to_system_time};
+use crate::catalog::{
+    Catalog, CatalogError, LocationId, display_raw, ms_to_system_time, strip_verbatim,
+};
 use crate::compare::CompareError;
 use crate::hash::{Digest, HashAlgo};
 use crate::pathkey::{PathEncoding, RelPath, raw_from_escaped};
@@ -78,6 +80,9 @@ pub enum PlanError {
         /// The location's label.
         label: String,
     },
+    /// The backups already match, as far as a plan could make them.
+    #[error("the backups already match the source; there is nothing to do")]
+    NothingToPlan,
     /// No plan has this id.
     #[error("no plan {0}")]
     NotFound(PlanId),
@@ -246,7 +251,7 @@ names!(ActionStatus, "action status",
 #[cfg(feature = "exec")]
 impl ActionStatus {
     /// The states of an action that applying the plan still has to deal with.
-    pub(crate) const UNFINISHED: [Self; 5] = [
+    pub const UNFINISHED: [Self; 5] = [
         Self::Planned,
         Self::Started,
         Self::Copied,
@@ -411,6 +416,9 @@ pub struct ActionFilter {
     pub side: Option<usize>,
     /// Only ticked or only unticked actions.
     pub ticked: Option<bool>,
+    /// Only actions on this path key within the backup's location and beneath it, including files
+    /// that move out of it.
+    pub under: Option<String>,
 }
 
 impl ActionFilter {
@@ -441,6 +449,13 @@ impl ActionFilter {
         self.ticked = Some(ticked);
         self
     }
+
+    /// Sets [`ActionFilter::under`]; empty for everything.
+    #[must_use]
+    pub fn under(mut self, prefix: impl Into<String>) -> Self {
+        self.under = Some(prefix.into()).filter(|prefix| !prefix.is_empty());
+        self
+    }
 }
 
 /// The actions [`Plans::tick`] changes.
@@ -450,7 +465,7 @@ pub enum Selection {
     All,
     /// Every action of one kind.
     Kind(ActionKind),
-    /// The action on a path and those beneath it.
+    /// The actions on a path and beneath it, including files that move out of it.
     Under {
         /// Only actions of this kind.
         kind: Option<ActionKind>,
@@ -558,10 +573,25 @@ impl Plans {
         let skip = page.skip()?;
         let after = parse_cursor(page)?.unwrap_or(-1);
         let context = self.context(id)?;
+        let [path, from, to] = match &filter.under {
+            None => [None, None, None],
+            Some(prefix) => match beneath(prefix) {
+                Some(range) => range.map(Some),
+                None => {
+                    return Ok(PageOf {
+                        items: Vec::new(),
+                        next: None,
+                    });
+                }
+            },
+        };
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {ACTION_COLUMNS} FROM plan_actions
              WHERE plan_id = ?1 AND seq > ?2 {}
                AND (?5 IS NULL OR dst_side = ?5) AND (?6 IS NULL OR ticked = ?6)
+               AND (?7 IS NULL OR dst_path_raw = ?7 OR (dst_path_raw >= ?8 AND dst_path_raw < ?9)
+                 OR (kind = 'move' AND (src_path_raw = ?7
+                     OR (src_path_raw >= ?8 AND src_path_raw < ?9))))
              ORDER BY seq LIMIT ?3 OFFSET ?4",
             [
                 any_of("kind", filter.kinds.iter().map(|k| k.name())),
@@ -577,7 +607,10 @@ impl Plans {
                     page.effective_limit(),
                     skip,
                     filter.side,
-                    filter.ticked
+                    filter.ticked,
+                    path,
+                    from,
+                    to
                 ],
                 RawAction::from_row,
             )?
@@ -640,16 +673,15 @@ impl Plans {
                     let of_kind = any_of("kind", kind.iter().map(|k| k.name()));
                     if prefix.is_empty() {
                         update(&of_kind, Vec::new())?;
-                    } else if let Some(raw) = raw_from_escaped(prefix) {
-                        // `0` is the byte after `/`, so the range is everything beneath `raw`.
-                        let from = [raw.as_slice(), b"/"].concat();
-                        let to = [raw.as_slice(), b"0"].concat();
+                    } else if let Some(range) = beneath(prefix) {
                         update(
                             &format!(
                                 "{of_kind} AND (dst_path_raw = ?3
-                                 OR (dst_path_raw >= ?4 AND dst_path_raw < ?5))"
+                                 OR (dst_path_raw >= ?4 AND dst_path_raw < ?5)
+                                 OR (kind = 'move' AND (src_path_raw = ?3
+                                     OR (src_path_raw >= ?4 AND src_path_raw < ?5))))"
                             ),
-                            vec![raw.into(), from.into(), to.into()],
+                            range.map(Value::from).to_vec(),
                         )?;
                     }
                 }
@@ -738,7 +770,7 @@ impl Plans {
             Ok(PlanSide {
                 location: location.map(LocationId),
                 label,
-                root: display_raw(encoding, &root),
+                root: strip_verbatim(&display_raw(encoding, &root)).to_owned(),
                 subpath: stored_path(encoding, subpath)?,
                 role: role.parse()?,
             })
@@ -892,6 +924,16 @@ impl RawAction {
             detail: self.detail,
         })
     }
+}
+
+/// The path with the key `prefix`, and the bounds of the paths beneath it; `None` if nothing can
+/// have that key.
+fn beneath(prefix: &str) -> Option<[Vec<u8>; 3]> {
+    let raw = raw_from_escaped(prefix)?;
+    let from = [raw.as_slice(), b"/"].concat();
+    // `0` is the byte after `/`.
+    let to = [raw.as_slice(), b"0"].concat();
+    Some([raw, from, to])
 }
 
 /// `AND column IN (…)` for stable names, or nothing without any.

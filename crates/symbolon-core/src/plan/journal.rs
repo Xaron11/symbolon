@@ -1,9 +1,9 @@
 //! The journal of a plan being applied: its actions' statuses, each written to the disk before
 //! the step it describes (ADR-0028).
 
-use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
-use super::{ActionStatus, FileState, PlanError, PlanId, PlanStatus};
+use super::{ActionStatus, ActionTotals, FileState, PlanError, PlanId, PlanStatus, PlanTotals};
 use crate::catalog::{Catalog, LocationId, now_ms};
 use crate::pathkey::{PathEncoding, RelPath};
 use crate::source::EntryKind;
@@ -72,6 +72,10 @@ impl Mode {
 /// End of the name of the run that holds what undoing a plan removed.
 pub(crate) const UNDO_SUFFIX: &str = "-undo";
 
+/// See [`Journal::stamp`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Stamp([u8; 32]);
+
 #[derive(Debug)]
 pub(crate) struct Journal {
     conn: Connection,
@@ -126,6 +130,51 @@ impl Journal {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// What is left to do, by backup and kind.
+    pub(crate) fn left(&self, plan: PlanId, mode: Mode) -> Result<Vec<PlanTotals>, PlanError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT dst_side, kind, count(*), sum(coalesce(src_size, old_size, 0))
+             FROM plan_actions WHERE plan_id = ?1 AND {}
+             GROUP BY dst_side, kind ORDER BY dst_side, min(seq)",
+            mode.left()
+        ))?;
+        let rows = stmt.query_map([plan.0], |row| {
+            Ok((
+                row.get(0)?,
+                row.get::<_, String>(1)?,
+                row.get(2)?,
+                row.get(3)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (side, kind, actions, bytes) = row?;
+            Ok(PlanTotals {
+                side,
+                kind: kind.parse()?,
+                totals: ActionTotals {
+                    actions,
+                    bytes,
+                    ticked: actions,
+                    ticked_bytes: bytes,
+                },
+            })
+        })
+        .collect()
+    }
+
+    /// Identifies which actions are left to apply.
+    pub(crate) fn stamp(&self, plan: PlanId) -> Result<Stamp, PlanError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT id FROM plan_actions WHERE plan_id = ?1 AND {UNFINISHED} ORDER BY id"
+        ))?;
+        let mut rows = stmt.query([plan.0])?;
+        let mut hasher = blake3::Hasher::new();
+        while let Some(row) = rows.next()? {
+            hasher.update(&row.get::<_, i64>(0)?.to_le_bytes());
+        }
+        Ok(Stamp(*hasher.finalize().as_bytes()))
+    }
+
     /// The other sides that the unfinished actions read from.
     pub(crate) fn sources(&self, plan: PlanId) -> Result<Vec<usize>, PlanError> {
         let mut stmt = self.conn.prepare(&format!(
@@ -137,8 +186,20 @@ impl Journal {
     }
 
     /// Marks the plan as being applied or undone and returns the name of its run, which stays the
-    /// same from the first start on.
-    pub(crate) fn begin(&self, plan: PlanId, mode: Mode) -> Result<String, PlanError> {
+    /// same from the first start on. `None` if `agreed` is given and other actions are left by now;
+    /// once the plan has begun, they can no longer be changed.
+    pub(crate) fn begin(
+        &self,
+        plan: PlanId,
+        mode: Mode,
+        agreed: Option<&Stamp>,
+    ) -> Result<Option<String>, PlanError> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        if let Some(agreed) = agreed
+            && self.stamp(plan)? != *agreed
+        {
+            return Ok(None);
+        }
         let update = match mode {
             Mode::Apply => {
                 "UPDATE plans SET status = 'applying', run_id = coalesce(run_id,
@@ -152,10 +213,12 @@ impl Journal {
                  RETURNING run_id"
             }
         };
-        self.conn
+        let run = tx
             .query_row(update, [plan.0], |row| row.get(0))
             .optional()?
-            .ok_or(PlanError::NotDraft(plan))
+            .ok_or(PlanError::NotDraft(plan))?;
+        tx.commit()?;
+        Ok(Some(run))
     }
 
     /// Marks plans as applied or undone when nothing is left to do, including those whose run died

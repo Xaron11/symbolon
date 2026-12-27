@@ -22,7 +22,7 @@ use symbolon_core::compare::{CompareOptions, Comparison, Side};
 use symbolon_core::exec::{ExecError, ExecOptions, ExecSummary, Executor};
 use symbolon_core::identity::{Mount, Volumes};
 use symbolon_core::plan::{
-    Action, ActionFilter, PlanId, PlanInfo, PlanOptions, Plans, Role, Selection,
+    Action, ActionFilter, PlanError, PlanId, PlanInfo, PlanOptions, Plans, Role, Selection,
 };
 use symbolon_core::query::Page;
 use symbolon_core::scan::{ScanOptions, Scanner};
@@ -100,15 +100,22 @@ impl Fixture {
 
     /// A plan from the first location to the others with every action ticked.
     fn plan_to(&self, labels: &[&str]) -> PlanId {
+        let plan = self.create(labels).unwrap();
+        self.plans().tick(plan, &Selection::All, true).unwrap();
+        plan
+    }
+
+    /// Whether a new plan from `src` to `bak` would have no actions.
+    fn nothing_differs(&self) -> bool {
+        matches!(self.create(&["src", "bak"]), Err(PlanError::NothingToPlan))
+    }
+
+    fn create(&self, labels: &[&str]) -> Result<PlanId, PlanError> {
         let roles: Vec<Role> = (0..labels.len())
             .map(|i| if i == 0 { Role::Source } else { Role::Backup })
             .collect();
-        let plans = self.plans();
-        let plan = plans
+        self.plans()
             .create(&self.compare(labels), &roles, PlanOptions::default())
-            .unwrap();
-        plans.tick(plan, &Selection::All, true).unwrap();
-        plan
     }
 
     fn plan(&self) -> PlanId {

@@ -7,6 +7,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use symbolon_core::catalog::HashPolicy;
 use symbolon_core::compare::Category;
 use symbolon_core::hash::HashAlgo;
+use symbolon_core::plan::ActionKind;
 use symbolon_core::source::EntryKind;
 
 use crate::output::Format;
@@ -53,6 +54,12 @@ pub(crate) enum Command {
     Scan(ScanArgs),
     /// Compare locations, or folders of them; exits 1 if anything differs
     Diff(DiffArgs),
+    /// Plan changes that make backups match a source, review and apply them, and undo that
+    #[command(subcommand)]
+    Plan(PlanCommand),
+    /// List, restore or delete the files that plans removed or replaced in a backup
+    #[command(subcommand)]
+    Quarantine(QuarantineCommand),
     /// Write a location's latest complete scan to a .symbolon file, to compare it elsewhere
     Export(ExportArgs),
     /// Add a location from a .symbolon file, or update one with it
@@ -73,6 +80,155 @@ pub(crate) enum Command {
         /// Directory to write the pages into
         #[arg(long, value_name = "DIR")]
         out: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum PlanCommand {
+    /// Compare a source with backups and save what would make them match; nothing is written yet
+    Create(PlanCreateArgs),
+    /// List plans, newest first
+    List,
+    /// Show a plan's changes
+    Show {
+        /// The plan's number
+        id: i64,
+        #[command(flatten)]
+        which: Which,
+    },
+    /// Include changes in a plan
+    Tick(TickArgs),
+    /// Leave changes out of a plan
+    Untick(TickArgs),
+    /// Show what applying a plan would do; with --apply, do it, or continue where it stopped
+    Apply {
+        /// The plan's number
+        id: i64,
+        /// Write to the backups
+        #[arg(long)]
+        apply: bool,
+        /// Do not ask for confirmation, also not whether an unknown folder is the right backup
+        #[arg(long, short, requires = "apply")]
+        yes: bool,
+    },
+    /// Take back what applying a plan did
+    Undo {
+        /// The plan's number
+        id: i64,
+        /// Do not ask for confirmation
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Throw away a plan that was not applied
+    Discard {
+        /// The plan's number
+        id: i64,
+    },
+}
+
+#[derive(Debug, Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent command-line flags"
+)]
+pub(crate) struct PlanCreateArgs {
+    /// Where files are copied from, as LABEL or LABEL:folder/in/it; never written to
+    pub(crate) source: String,
+    /// Locations to bring in line with it, as LABEL or LABEL:folder/in/it
+    #[arg(required = true, value_name = "BACKUP")]
+    pub(crate) backups: Vec<String>,
+    /// Give copies the permissions of the source file
+    #[arg(long)]
+    pub(crate) permissions: bool,
+    /// Match paths regardless of letter case
+    #[arg(long)]
+    pub(crate) case_insensitive: bool,
+    /// Match paths regardless of Unicode normalization (NFC and NFD spellings)
+    #[arg(long)]
+    pub(crate) nfc: bool,
+    /// Do not hash files; those that may differ are listed as problems
+    #[arg(long)]
+    pub(crate) no_hash: bool,
+    /// List every file that could not be hashed instead of counting them
+    #[arg(long, short)]
+    pub(crate) verbose: bool,
+}
+
+/// Which of a plan's changes.
+#[derive(Debug, Args)]
+pub(crate) struct Which {
+    /// Only these kinds of change
+    #[arg(long, value_enum, value_delimiter = ',', value_name = "KIND")]
+    pub(crate) only: Vec<ChangeArg>,
+    /// Only this path in the backup and what is beneath it, including files that move out of it
+    #[arg(long, value_name = "PATH", value_parser = parse_folder)]
+    pub(crate) under: Option<String>,
+}
+
+#[derive(Debug, Args)]
+#[command(group(clap::ArgGroup::new("which").required(true).multiple(true).args(["only", "under", "all"])))]
+pub(crate) struct TickArgs {
+    /// The plan's number
+    pub(crate) id: i64,
+    #[command(flatten)]
+    pub(crate) which: Which,
+    /// Every change
+    #[arg(long, conflicts_with_all = ["only", "under"])]
+    pub(crate) all: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ChangeArg {
+    /// New files
+    Copy,
+    /// Files with other content in the backup
+    Replace,
+    /// Files at another path in the backup
+    Move,
+    /// Files only the backup has; they go to its quarantine
+    Remove,
+    /// Empty folders
+    Mkdir,
+    /// Differences a plan cannot settle
+    Problem,
+}
+
+impl From<ChangeArg> for ActionKind {
+    fn from(change: ChangeArg) -> Self {
+        match change {
+            ChangeArg::Copy => Self::Copy,
+            ChangeArg::Replace => Self::Replace,
+            ChangeArg::Move => Self::Move,
+            ChangeArg::Remove => Self::Quarantine,
+            ChangeArg::Mkdir => Self::CreateDir,
+            ChangeArg::Problem => Self::Problem,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum QuarantineCommand {
+    /// List what is in a backup's quarantine, by the run that put it there
+    List {
+        /// The backup's label
+        label: String,
+    },
+    /// Move the files of a run back to where they were; nothing is replaced
+    Restore {
+        /// The backup's label
+        label: String,
+        /// The run, as `quarantine list` shows it
+        run: String,
+    },
+    /// Delete quarantined files for good
+    Empty {
+        /// The backup's label
+        label: String,
+        /// Only these runs [default: all]
+        runs: Vec<String>,
+        /// Do not ask for confirmation
+        #[arg(long, short)]
+        yes: bool,
     },
 }
 
@@ -213,6 +369,15 @@ impl From<KindArg> for EntryKind {
             KindArg::Dir => Self::Dir,
             KindArg::Symlink => Self::Symlink,
         }
+    }
+}
+
+/// A path without the slash that shells add when completing folders. An empty one, for example from
+/// an unset variable in a script, must not stand for everything.
+fn parse_folder(text: &str) -> Result<String, String> {
+    match text.trim_end_matches('/') {
+        "" => Err("this names no folder; use --all for every change".to_owned()),
+        folder => Ok(folder.to_owned()),
     }
 }
 
