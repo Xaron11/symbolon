@@ -82,8 +82,8 @@
 		{#snippet actions()}<a href="/scans">Back to Scans</a>{/snippet}
 	</EmptyState>
 {:else}
-	{@const scan = found.scan}
-	{@const took = scanDuration(scan)}
+	{const scan = $derived(found.scan)}
+	{const took = $derived(scanDuration(scan))}
 	<div class="sy-scan-detail">
 		<Breadcrumb
 			trail={[{ label: 'Scans', href: '/scans' }]}

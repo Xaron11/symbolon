@@ -29,7 +29,7 @@
 <nav class="sy-sidebar" aria-label="Sections" data-collapsed={collapsed || undefined}>
 	<ul>
 		{#each items as item (item.href)}
-			{@const Icon = item.icon}
+			{const Icon = $derived(item.icon)}
 			<li>
 				<a
 					href={item.href}
@@ -37,7 +37,7 @@
 					title="{item.label} ({formatKey(item.shortcut)})"
 				>
 					<Icon aria-hidden="true" />
-					<span class:sy-visually-hidden={collapsed}>{item.label}</span>
+					<span class={{ 'sy-visually-hidden': collapsed }}>{item.label}</span>
 				</a>
 			</li>
 		{/each}

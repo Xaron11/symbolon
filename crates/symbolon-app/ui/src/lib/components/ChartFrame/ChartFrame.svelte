@@ -52,7 +52,7 @@
 	<div class="canvas" role="img" aria-label={label}>
 		<canvas bind:this={canvas} aria-hidden="true"></canvas>
 	</div>
-	<div class:sy-visually-hidden={!showTable}>{@render table()}</div>
+	<div class={{ 'sy-visually-hidden': !showTable }}>{@render table()}</div>
 </figure>
 
 <style>

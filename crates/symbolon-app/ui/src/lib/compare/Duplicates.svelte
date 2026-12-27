@@ -53,7 +53,7 @@
 		<Alert tone="error" title="Could not read the duplicates">{error}</Alert>
 	{/if}
 	{#each totals as total, side (side)}
-		{@const name = session.sides[side]?.label ?? `Side ${String(side + 1)}`}
+		{const name = $derived(session.sides[side]?.label ?? `Side ${String(side + 1)}`)}
 		<div class="side">
 			<header class="side-head">
 				<h3>{name}</h3>

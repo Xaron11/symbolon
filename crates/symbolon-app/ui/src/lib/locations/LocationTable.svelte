@@ -89,10 +89,10 @@
 	</thead>
 	<tbody>
 		{#each locations as location (location.label)}
-			{@const status = statusInfo(location.status)}
-			{@const blocked = scanBlocked(location.status)}
-			{@const Icon = status.icon}
-			{@const last = location.lastScan}
+			{const status = $derived(statusInfo(location.status))}
+			{const blocked = $derived(scanBlocked(location.status))}
+			{const Icon = $derived(status.icon)}
+			{const last = $derived(location.lastScan)}
 			<!-- The label link gives keyboards the same target; this only widens it for pointers. -->
 			<tr
 				onclick={(event) => {

@@ -187,15 +187,14 @@
 		>
 			<div class="spacer" role="presentation" style:height="{String(items.length * rowHeight)}px">
 				{#each shown as item, i (item.key)}
-					{@const index = first + i}
-					{@const Icon = icon?.(item.node)}
+					{const index = $derived(first + i)}
+					{const Icon = $derived(icon?.(item.node))}
 					<!-- Items are reached through the tree (aria-activedescendant), not focused themselves;
 					     clicking one makes it active and keeps focus on the tree. -->
 					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_interactive_supports_focus -->
 					<div
 						id="{id}-n{index}"
-						class="item"
-						class:active={index === active}
+						class={['item', { active: index === active }]}
 						role="treeitem"
 						aria-level={item.level}
 						aria-setsize={item.setSize}
@@ -215,12 +214,12 @@
 							if (!item.hasChildren) onopen?.(item.node);
 						}}
 					>
-						<span class="chevron" class:open={item.expanded} aria-hidden="true">
+						<span class={['chevron', { open: item.expanded }]} aria-hidden="true">
 							{#if item.hasChildren}<ChevronRight />{/if}
 						</span>
 						{#if Icon}<Icon aria-hidden="true" />{/if}
 						<span class="label" title={label(item.node)}>{label(item.node)}</span>
-						{#if aside}{@const side = aside(item.node)}{#if side}<span class="aside">
+						{#if aside}{const side = $derived(aside(item.node))}{#if side}<span class="aside">
 									{side}
 								</span>{/if}{/if}
 					</div>

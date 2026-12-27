@@ -56,8 +56,8 @@
 <div class="sy-filters" role="group" aria-label="Filters">
 	<div class="chips">
 		{#each present as info (info.name)}
-			{@const on = selected.includes(info.name)}
-			{@const Icon = on ? Check : info.icon}
+			{const on = $derived(selected.includes(info.name))}
+			{const Icon = $derived(on ? Check : info.icon)}
 			<button
 				type="button"
 				class="chip"

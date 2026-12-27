@@ -119,13 +119,12 @@
 				<p class="hint">Choose two or more. Each one's latest scan is compared.</p>
 				<div class="cards">
 					{#each locations as location (location.label)}
-						{@const on = chosen.has(location.label)}
-						{@const last = location.lastScan}
+						{const on = $derived(chosen.has(location.label))}
+						{const last = $derived(location.lastScan)}
 						<!-- The checkbox is the keyboard target; the card only widens it for pointers. -->
 						<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 						<div
-							class="card"
-							class:on
+							class={['card', { on }]}
 							onclick={(event) => {
 								const target = event.target as Element;
 								if (!target.closest('label, input, .sy-field')) toggle(location.label, !on);

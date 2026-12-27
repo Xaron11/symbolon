@@ -262,8 +262,7 @@
 			>
 				{#each columns as column (column.id)}
 					<div
-						class="cell"
-						class:end={column.align === 'end'}
+						class={['cell', { end: column.align === 'end' }]}
 						role="columnheader"
 						aria-sort={ariaSort(column)}
 					>
@@ -286,14 +285,12 @@
 			</div>
 			<div class="spacer" role="presentation" style:height="{String(total * rowHeight)}px">
 				{#each rows.rows as row, i (rows.start + i)}
-					{@const index = rows.start + i}
+					{const index = $derived(rows.start + i)}
 					<!-- Rows are reached through the grid (aria-activedescendant), not focused themselves;
 					     clicking one makes it active and keeps focus on the grid. -->
 					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_interactive_supports_focus -->
 					<div
-						class="row"
-						class:active={index === active}
-						class:marked={chosen && index === active}
+						class={['row', { active: index === active, marked: chosen && index === active }]}
 						role="row"
 						aria-rowindex={index + 2}
 						aria-selected={selection.has(index)}
@@ -313,15 +310,19 @@
 						}}
 					>
 						{#each columns as column, c (column.id)}
-							{@const text = row === undefined ? '' : column.cell(row)}
-							{@const marker = row === undefined ? undefined : column.marker?.(row)}
-							{@const badge = row === undefined ? undefined : column.badge?.(row)}
+							{const text = $derived(row === undefined ? '' : column.cell(row))}
+							{const marker = $derived(row === undefined ? undefined : column.marker?.(row))}
+							{const badge = $derived(row === undefined ? undefined : column.badge?.(row))}
 							<div
 								id="{id}-r{index}-c{c}"
-								class="cell truncate"
-								class:sy-mono={column.mono}
-								class:end={column.align === 'end'}
-								class:current={columnCursor && index === active && c === activeColumn}
+								class={[
+									'cell truncate',
+									{
+										'sy-mono': column.mono,
+										end: column.align === 'end',
+										current: columnCursor && index === active && c === activeColumn
+									}
+								]}
 								role="gridcell"
 								title={text}
 							>
