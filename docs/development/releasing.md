@@ -12,8 +12,11 @@ The next version is derived from the Conventional Commits since the last tag: `f
 ## Cutting a release
 
 1. On an up-to-date `main`, run `just release` (or `just release 0.3.0` to choose the version). It bumps the versions, regenerates `CHANGELOG.md`, pushes `release/vX.Y.Z` and opens the PR `chore(release): vX.Y.Z`.
+
 2. Review the changelog in the PR and merge it once CI is green.
+
 3. Run `just tag`. It checks that `main`'s last commit is that release commit, creates an SSH-signed annotated tag `vX.Y.Z`, verifies it against `.github/allowed_signers` and pushes it.
+
 4. The release workflow then:
    - verifies the tag signature against the allowed signers on `main`;
    - checks that the tag matches the workspace version;
