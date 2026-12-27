@@ -198,6 +198,11 @@ mutants *args:
 bench:
     cargo bench --workspace
 
+# Delete main's Rust build caches on GitHub that newer ones replaced; `--dry-run` only lists them.
+[group('check')]
+prune-caches *args:
+    scripts/prune-caches.sh {{ args }}
+
 # --- docs ----------------------------------------------------------------------
 
 # Build the book and the API reference into target/book.
