@@ -85,7 +85,7 @@ impl Page {
         Ok(self.offset)
     }
 
-    fn effective_limit(&self) -> u32 {
+    pub(crate) fn effective_limit(&self) -> u32 {
         self.limit.clamp(1, MAX_PAGE)
     }
 }
@@ -723,7 +723,11 @@ impl RawScan {
     }
 }
 
-fn next_cursor<T>(items: &[T], page: &Page, key: impl Fn(&T) -> String) -> Option<Cursor> {
+pub(crate) fn next_cursor<T>(
+    items: &[T],
+    page: &Page,
+    key: impl Fn(&T) -> String,
+) -> Option<Cursor> {
     if page.offset.is_some() || items.len() < page.effective_limit() as usize {
         return None;
     }

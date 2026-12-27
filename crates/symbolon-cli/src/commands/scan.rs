@@ -43,7 +43,8 @@ pub(super) fn run(global: &Global, args: &ScanArgs) -> anyhow::Result<Exit> {
     let mut refusals = Vec::new();
     for label in labels {
         match follow::prepare(&catalog, &label, args.yes, args.all, global.quiet)? {
-            follow::Ready::Yes => ready.push(label),
+            follow::Ready::Yes => ready.push((label, false)),
+            follow::Ready::Empty => ready.push((label, true)),
             follow::Ready::Skip(reason) if args.all => {
                 if !global.quiet {
                     eprintln!("{reason}");
@@ -60,8 +61,11 @@ pub(super) fn run(global: &Global, args: &ScanArgs) -> anyhow::Result<Exit> {
     let mut progress = Progress::new(global.quiet);
     let mut records = Vec::new();
     let mut exit = Exit::Success;
-    for label in &labels {
-        let summary = scan_one(&catalog, label, args.full, global.quiet, &mut progress)?;
+    for (label, accept_empty) in &labels {
+        let options = ScanOptions::default()
+            .hash_all(args.full)
+            .accept_empty(*accept_empty);
+        let summary = scan_one(&catalog, label, options, global.quiet, &mut progress)?;
         if !global.quiet {
             report_warnings(&catalog, label, &summary, args.verbose)?;
         }
@@ -78,11 +82,11 @@ pub(super) fn run(global: &Global, args: &ScanArgs) -> anyhow::Result<Exit> {
 fn scan_one(
     catalog: &Catalog,
     label: &str,
-    full: bool,
+    options: ScanOptions,
     quiet: bool,
     progress: &mut Progress,
 ) -> anyhow::Result<ScanSummary> {
-    let handle = Scanner::start(catalog, label, ScanOptions::default().hash_all(full))?;
+    let handle = Scanner::start(catalog, label, options)?;
     loop {
         if interrupt::requested() {
             handle.cancel();

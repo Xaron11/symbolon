@@ -656,7 +656,9 @@ fn exports_from_schema_v3_import_with_unknown_targets() {
     Connection::open(&file)
         .unwrap()
         .execute_batch(&format!(
-            "{}; ALTER TABLE entries DROP COLUMN link_target; PRAGMA user_version = 3;",
+            "{}; ALTER TABLE entries DROP COLUMN link_target;
+             DROP TABLE plan_actions; DROP TABLE plan_sides; DROP TABLE plans;
+             ALTER TABLE locations DROP COLUMN marker; PRAGMA user_version = 3;",
             as_symlink("NULL")
         ))
         .unwrap();

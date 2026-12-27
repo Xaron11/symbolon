@@ -1,6 +1,6 @@
 # Catalog schema
 
-The catalog is one SQLite database. Its schema is a public contract: the CLI, the app, `.symbolon` exports and third-party tools read it. This page describes the current version (**v4**) and the rules for changing it. The DDL lives in `crates/symbolon-core/src/catalog/schema.rs`.
+The catalog is one SQLite database. Its schema is a public contract: the CLI, the app, `.symbolon` exports and third-party tools read it. This page describes the current version (**v5**) and the rules for changing it. The DDL lives in `crates/symbolon-core/src/catalog/schema.rs`.
 
 ## Versioning policy
 
@@ -19,7 +19,7 @@ The catalog is one SQLite database. Its schema is a public contract: the CLI, th
 - Digests are raw bytes. The algorithm is a property of the location, not of each digest: every digest of a location uses `locations.hash_algo`.
 - Enumerations are lowercase text with a `CHECK` constraint.
 
-## Tables (v4)
+## Tables (v5)
 
 ### `meta`
 
@@ -39,6 +39,7 @@ Key/value facts about the file: `kind` (`catalog` or `export`), `created_at`, `c
 | `hash_policy`     | TEXT    | `lazy` or `eager`.                                                                                                                                                                                                                                |
 | `ignore_patterns` | TEXT    | `.gitignore`-style patterns, one per line.                                                                                                                                                                                                        |
 | `created_at`      | INTEGER |                                                                                                                                                                                                                                                   |
+| `marker`          | TEXT    | ID that `.symbolon/location.json` in the root should hold ([ADR-0028](adr/0028-safe-writes.md)); NULL until a plan is applied to the location. Never exported. Added in v5.                                                                       |
 
 ### `imported_locations` (v2)
 
@@ -79,6 +80,34 @@ Indexes: `(location_id, rel_path_raw)` unique, `(location_id, path_key)`, `(loca
 ### `scan_warnings`
 
 Per-entry problems found during a scan (permission denied, vanished, changed while hashing, I/O errors): `scan_id`, `rel_path_raw` (nullable for scan-wide warnings), `kind`, `message`.
+
+### `plans` (v5)
+
+One row per plan ([ADR-0028](adr/0028-safe-writes.md)): `created_at`, `status`, `run_id`, `finished_at` and `hash_algo`, the algorithm of the plan's digests. `status` is `draft`, `applying`, `applied`, `undoing`, `undone` or `discarded`; only a `draft` can be edited. `run_id` names the plan's folder in the quarantine of each backup and is NULL until the plan is applied. A discarded plan has no actions. Exports contain no plans.
+
+### `plan_sides` (v5)
+
+The sides of a plan, in the order of the comparison it was made from. The primary key is `plan_id` and `side_index`. `role` is `source`, `backup` or `compare`. `label`, `root_raw`, `path_encoding` and `subpath_raw` are copies, so a plan stays readable after its location is removed, which sets `location_id` to NULL.
+
+### `plan_actions` (v5)
+
+One row per change, in the order of `seq`. These rows are also the journal: each `status` is written before the step it describes.
+
+| Columns                                                              | Notes                                                                                                                   |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `plan_id`, `seq`                                                     | Unique together; cascades on delete.                                                                                    |
+| `kind`                                                               | `mkdir`, `copy`, `replace`, `move`, `quarantine` or `problem`.                                                          |
+| `ticked`                                                             | Whether applying the plan includes the action. Always 0 for `problem`.                                                  |
+| `note`                                                               | Why it is unticked, or what the problem is; NULL otherwise.                                                             |
+| `src_side`, `src_path_raw`, `src_size`, `src_mtime_ns`, `src_digest` | The file to copy, as the catalog knew it. For `move`, the file's current path in the backup. NULL when nothing is read. |
+| `dst_side`, `dst_path_raw`                                           | The path in the backup that changes.                                                                                    |
+| `old_size`, `old_mtime_ns`, `old_digest`                             | The file at that path when the plan was made; NULL when there was none.                                                 |
+| `status`                                                             | `planned`, `started`, `copied`, `displacing`, `publishing`, `done`, `skipped`, `failed` or `undone`.                    |
+| `temp_name`                                                          | Name of the temporary file, while there may be one.                                                                     |
+| `new_size`, `new_mtime_ns`, `new_digest`                             | The file that applying the action left there.                                                                           |
+| `detail`                                                             | Why the action was skipped or failed.                                                                                   |
+
+Paths are relative to the location's root, not to the side's `subpath_raw`. Indexes: `(plan_id, status)`, `(dst_path_raw)`.
 
 ## `.symbolon` export files
 

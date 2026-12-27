@@ -113,6 +113,27 @@ fn ignore_patterns_skip_files_and_whole_directories() {
 }
 
 #[test]
+fn symbolons_own_files_are_never_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    for path in [
+        ".symbolon/location.json",
+        "a/.symbolon-tmp-1",
+        "a/.symbolon/x",
+        "a/b.txt",
+    ] {
+        write(&dir.path().join(path), b"x");
+    }
+    // An ignore pattern cannot bring them back.
+    let patterns = ["!.symbolon".to_owned(), "!.symbolon-tmp-*".to_owned()];
+    let (entries, warnings) = walk(&LocalSource::new(dir.path(), &patterns).unwrap());
+    assert_eq!(
+        keys(&entries),
+        ["a", "a/.symbolon", "a/b.txt", "a/.symbolon/x"]
+    );
+    assert_eq!(warnings, []);
+}
+
+#[test]
 fn invalid_ignore_patterns_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let result = LocalSource::new(dir.path(), &["a{b".to_owned()]);

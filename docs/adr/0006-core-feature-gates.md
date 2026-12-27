@@ -19,7 +19,7 @@ Cargo features:
 | `local`               | yes     | `LocalSource`, walker, local hash pipeline (`rayon`, `ignore`-style patterns).                         |
 | `android-adb`         | yes     | `transport::android`: `AndroidTransport`, `SystemAdb` (spawns `adb`), `AdbSource`.                     |
 | `identity`            | yes     | Per-OS volume/device fingerprinting (Linux `/dev/disk/by-uuid`, statfs; Windows volume serials in M8). |
-| `exec`                | no      | Plan executor with journal and verification (M7).                                                      |
+| `exec`                | yes     | Plan executor with journal and verification (M7, [ADR-0028](0028-safe-writes.md)).                     |
 | `report-html`         | no      | HTML report renderer (M8).                                                                             |
 | one per remote source | no      | SSH, SMB, SFTP, WebDAV, Immich, MTP sources as they arrive (M12), each with its own dependencies.      |
 

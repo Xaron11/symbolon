@@ -161,6 +161,10 @@ impl Comparison {
                     Whereabouts::OtherDevice { root, .. } => {
                         Some(format!("another device is at {}", root.display()))
                     }
+                    Whereabouts::LooksUnmounted { root } => Some(format!(
+                        "{} is empty; its drive or share may not be mounted",
+                        root.display()
+                    )),
                     _ => Some("location root is not available".to_owned()),
                 };
                 let source = match source_for(&self.catalog, &location) {

@@ -41,6 +41,7 @@ impl Exit {
                             | ScanError::Moved { .. }
                             | ScanError::Ambiguous { .. }
                             | ScanError::OtherDevice { .. }
+                            | ScanError::LooksUnmounted { .. }
                     )
                 )
                 || matches!(

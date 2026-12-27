@@ -145,7 +145,7 @@ impl AppState {
             },
             Whereabouts::OtherDevice { .. } => LocationStatus::OtherDevice,
             Whereabouts::Missing(_) if android => LocationStatus::DeviceNotAttached,
-            Whereabouts::Missing(_) => LocationStatus::Missing,
+            Whereabouts::Missing(_) | Whereabouts::LooksUnmounted { .. } => LocationStatus::Missing,
             _ => match LocationView::kind_of(location) {
                 LocationKind::Imported | LocationKind::Foreign => LocationStatus::NotScannable,
                 _ => LocationStatus::Missing,

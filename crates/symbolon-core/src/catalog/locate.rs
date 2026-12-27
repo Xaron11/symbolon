@@ -40,6 +40,13 @@ pub enum Whereabouts {
         /// The fingerprint of what is at the root now, if it has one.
         found: Option<Fingerprint>,
     },
+    /// The stored root is an empty directory, although the catalog has entries for the location
+    /// and nothing identifies its device: probably a share or drive that is not mounted
+    /// (ADR-0028).
+    LooksUnmounted {
+        /// The stored root.
+        root: PathBuf,
+    },
     /// Neither the stored root nor the device can be found.
     Missing(PathBuf),
     /// An imported or foreign location: its files are on another computer.
@@ -48,7 +55,8 @@ pub enum Whereabouts {
 
 impl Catalog {
     /// Where the location's files are now. Locations without a recorded fingerprint are
-    /// [`Whereabouts::Here`] whenever their root is a directory, as before M4.
+    /// [`Whereabouts::Here`] when their root is a directory, unless it was emptied since the last
+    /// scan ([`Whereabouts::LooksUnmounted`]).
     ///
     /// # Errors
     ///
@@ -73,10 +81,12 @@ impl Catalog {
             .as_deref()
             .and_then(|text| text.parse::<Fingerprint>().ok())
         else {
-            return Ok(if is_dir {
-                Whereabouts::Here(root.clone())
-            } else {
+            return Ok(if !is_dir {
                 Whereabouts::Missing(root.clone())
+            } else if is_empty(root) && self.has_entries(location)? {
+                Whereabouts::LooksUnmounted { root: root.clone() }
+            } else {
+                Whereabouts::Here(root.clone())
             });
         };
         let found = if is_dir {
@@ -168,9 +178,22 @@ impl Catalog {
         Ok(())
     }
 
+    fn has_entries(&self, location: &Location) -> Result<bool, CatalogError> {
+        Ok(self.connect_read_only()?.query_row(
+            "SELECT EXISTS (SELECT 1 FROM entries WHERE location_id = ?1)",
+            params![location.id.get()],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn fingerprint_of(&self, root: &Path) -> Result<Option<Fingerprint>, CatalogError> {
         identity::fingerprint(root, &*self.volumes).map_err(io_error)
     }
+}
+
+/// Whether `dir` can be listed and holds nothing.
+fn is_empty(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none())
 }
 
 fn io_error(source: std::io::Error) -> CatalogError {
