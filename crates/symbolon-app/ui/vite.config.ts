@@ -45,6 +45,6 @@ export default defineConfig(({ command }) => ({
 		port: 5173,
 		strictPort: true,
 		host: host ?? false,
-		...(host && { hmr: { protocol: 'ws', host, port: 5174 } })
+		...(host && { ws: { protocol: 'ws', host, port: 5174 } })
 	}
 }));

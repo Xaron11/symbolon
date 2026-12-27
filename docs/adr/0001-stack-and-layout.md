@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-24
+- **Updated:** 2026-12-27: dropped the gtk-rs 0.18 advisory, resolved by Tauri 2.13
 
 ## Context
 
@@ -37,5 +38,4 @@
 ## Consequences
 
 - A debug `cargo build -p symbolon-app` uses the dev server URL and does not need the built frontend; release builds go through `cargo tauri build`, which builds the frontend first.
-- The gtk-rs 0.18 stack under Tauri's Linux runtime pulls `proc-macro-error` (RUSTSEC-2024-0370, unmaintained). It is ignored in `deny.toml` with that reason; revisit when Tauri moves to GTK 4 or newer gtk-rs.
 - The crate name `symbolon` was reported available on crates.io; re-check before the first publish (all crates have `publish = false` for now).
