@@ -62,13 +62,15 @@ jobs:
           if grep -qE "$shared" <<< "$changed"; then nix=true; agent=true; fi
           # crane keeps only Rust sources and Cargo files; plain .rs changes are already built by
           # clippy and test, so the package can only break through other files of its crates.
-          if grep -E '^crates/symbolon-(core|cli)/' <<< "$changed" | grep -vE '\.rs$|/(tests|benches)/' | grep -q .; then
+          if grep -E '^crates/symbolon-(core|cli|agent)/' <<< "$changed" | grep -vE '\.rs$|/(tests|benches)/' | grep -q .; then
             nix=true
           fi
           # The app package also pins the frontend's dependencies by hash and runs Tauri's build.
           if grep -qE '^crates/symbolon-app/(ui/(package\.json|pnpm-lock\.yaml)|tauri\.conf\.json|Cargo\.toml)$' <<< "$changed"; then
             nix=true
           fi
+          # The packages include the agent, which must pass this check.
+          if grep -qE '^scripts/check-agent\.sh$' <<< "$changed"; then nix=true; fi
           if grep -qE '^(crates/symbolon-agent/|scripts/check-agent\.sh$)' <<< "$changed"; then agent=true; fi
           { echo "nix=$nix"; echo "agent=$agent"; } | tee -a "$GITHUB_OUTPUT"
 

@@ -13,7 +13,7 @@ Downloads are on the [releases page](https://github.com/Xaron11/symbolon/release
 | Windows        | `symbolon-app-<version>-x86_64-setup.exe` | Run it; it installs for your user only. Windows may warn that the publisher is unknown, because the installer is not code-signed. |
 | NixOS, Nix     | flake package `symbolon-app`              | `nix run github:Xaron11/symbolon#symbolon-app`, or add `packages.<system>.symbolon-app` to your system.                           |
 
-The AppImage, `.deb` and Windows installer include the Android agent, so phones are scanned at full speed ([Concepts](concepts.md)). The Nix package does not yet: set `SYMBOLON_AGENT` to the agent from a release archive, or phones are read with the SHA-256 fallback.
+Every package includes the Android agent, so phones are scanned at full speed ([Concepts](concepts.md)).
 
 The decisions behind these formats are in [ADR-0026](adr/0026-desktop-app-distribution.md).
 

@@ -178,6 +178,46 @@
             doCheck = false;
           };
 
+          # The static scanner pushed to phones, built with zig as in `just build-agent` (ADR-0002).
+          agentTarget = "aarch64-unknown-linux-musl";
+          agentArgs = {
+            pname = "symbolon-agent";
+            inherit version;
+            src = craneLib.cleanCargoSource ./.;
+            strictDeps = true;
+            nativeBuildInputs = [
+              pkgs.cargo-zigbuild
+              pkgs.zig
+            ];
+            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS = "-A linker_messages";
+            buildPhaseCargoCommand = ''
+              # Both cache under $HOME, which the sandbox does not provide.
+              export HOME="$TMPDIR"
+              cargo zigbuild --locked -p symbolon-agent --profile release-agent --target ${agentTarget}
+            '';
+            doCheck = false;
+          };
+          symbolon-agent = craneLib.mkCargoDerivation (
+            agentArgs
+            // {
+              cargoArtifacts = craneLib.buildDepsOnly agentArgs;
+              installPhaseCommand = ''
+                bash ${./scripts/check-agent.sh} target/${agentTarget}/release-agent/symbolon-agent
+                install -Dm755 target/${agentTarget}/release-agent/symbolon-agent \
+                  $out/libexec/symbolon/symbolon-agent-aarch64-linux-musl
+              '';
+              doInstallCargoArtifacts = false;
+              # An aarch64 binary that the host's strip and patchelf must not touch.
+              dontFixup = true;
+              meta = {
+                description = "On-device scanner that Symbolon pushes to Android phones";
+                inherit license;
+              };
+            }
+          );
+          # The CLI and the app look for the agent here, relative to bin/ (ADR-0017).
+          installAgent = "ln -s ${symbolon-agent}/libexec $out/libexec";
+
           # The desktop app: Tauri's own build (frontend, then Rust) through nixpkgs' hooks, with
           # the toolchain from rust-toolchain.toml.
           rustPlatform = pkgs.makeRustPlatform {
@@ -194,7 +234,10 @@
                 cliArgs // { buildPhaseCargoCommand = "cargoWithProfile build ${cliArgs.cargoExtraArgs}"; }
               );
               nativeBuildInputs = [ pkgs.installShellFiles ];
-              postInstall = lib.optionalString (pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform) ''
+              postInstall = ''
+                ${installAgent}
+              ''
+              + lib.optionalString (pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform) ''
                 $out/bin/symbolon man --out man
                 installManPage man/*.1
                 installShellCompletion --cmd symbolon \
@@ -241,6 +284,7 @@
               wrapGAppsHook3
             ];
             buildInputs = tauriLibs pkgs;
+            postInstall = installAgent;
             # Tests run under nextest in CI and `just test`.
             doCheck = false;
             meta = {
@@ -252,7 +296,7 @@
           });
         in
         {
-          inherit symbolon symbolon-app;
+          inherit symbolon symbolon-app symbolon-agent;
           default = symbolon;
         }
       );
