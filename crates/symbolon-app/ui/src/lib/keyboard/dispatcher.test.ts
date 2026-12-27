@@ -83,6 +83,7 @@ describe('createDispatcher', () => {
 	it('ignores IME composition', () => {
 		contexts = ['global', 'list'];
 		expect(press('j', { isComposing: true }).handled).toBe(false);
+		// eslint-disable-next-line @typescript-eslint/no-deprecated -- the dispatcher reads it for IME input
 		expect(press('j', { keyCode: 229 }).handled).toBe(false);
 		expect(fired).toEqual([]);
 	});
