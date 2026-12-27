@@ -87,6 +87,7 @@
   - [0025 A debug-only bridge for agents to see the app](adr/0025-agent-inspection-bridge.md)
   - [0026 Shipping the desktop app](adr/0026-desktop-app-distribution.md)
   - [0027 Project direction after M8](adr/0027-project-direction.md)
+  - [0028 Safe writes](adr/0028-safe-writes.md)
 
 # Development
 
