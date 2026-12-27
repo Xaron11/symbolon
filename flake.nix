@@ -218,12 +218,6 @@
           # The CLI and the app look for the agent here, relative to bin/ (ADR-0017).
           installAgent = "ln -s ${symbolon-agent}/libexec $out/libexec";
 
-          # The desktop app: Tauri's own build (frontend, then Rust) through nixpkgs' hooks, with
-          # the toolchain from rust-toolchain.toml.
-          rustPlatform = pkgs.makeRustPlatform {
-            cargo = rustFor pkgs [ ];
-            rustc = rustFor pkgs [ ];
-          };
           uiRoot = "crates/symbolon-app/ui";
           symbolon = craneLib.buildPackage (
             cliArgs
@@ -252,48 +246,79 @@
               };
             }
           );
-          symbolon-app = rustPlatform.buildRustPackage (finalAttrs: {
+          appArgs = {
             pname = "symbolon-app";
             inherit version;
-            src = lib.fileset.toSource {
-              root = ./.;
-              fileset = lib.fileset.unions [
-                ./Cargo.toml
-                ./Cargo.lock
-                ./crates
-                ./design
-                # The token build writes this page; its directory must exist.
-                ./docs/design/tokens.md
-              ];
-            };
-            cargoLock.lockFile = ./Cargo.lock;
-            buildAndTestSubdir = "crates/symbolon-app";
-            pnpmRoot = uiRoot;
-            pnpmDeps = pkgs.fetchPnpmDeps {
-              inherit (finalAttrs) pname version src;
-              sourceRoot = "${finalAttrs.src.name}/${uiRoot}";
-              fetcherVersion = 5;
-              hash = "sha256-v1pzWU2UZ01I0ZhiqSM6voIhtWL5M9txpxK3AXRRj2I=";
-            };
+            strictDeps = true;
             nativeBuildInputs = with pkgs; [
-              cargo-tauri.hook
-              nodejs_24
-              pnpm
-              pnpmConfigHook
+              # By default the hook brings nixpkgs' cargo, which cannot reuse this one's artifacts.
+              (cargo-tauri.hook.override { cargo = rustFor pkgs [ ]; })
               pkg-config
               wrapGAppsHook3
             ];
             buildInputs = tauriLibs pkgs;
-            postInstall = installAgent;
             # Tests run under nextest in CI and `just test`.
             doCheck = false;
-            meta = {
-              description = "Desktop app to compare file locations and see how exactly they differ";
-              inherit license;
-              mainProgram = "symbolon-app";
-              platforms = lib.platforms.linux;
-            };
-          });
+          };
+          hostTriple = pkgs.stdenv.hostPlatform.rust.rustcTargetSpec;
+          # Compiled exactly as the Tauri hook compiles them: any other flag, feature, hook or C
+          # compiler variable makes cargo build them again in the app.
+          appDeps = craneLib.buildDepsOnly (
+            appArgs
+            // {
+              src = craneLib.cleanCargoSource ./.;
+              dontWrapGApps = true;
+              CARGO_PROFILE_RELEASE_STRIP = "false";
+              buildPhaseCargoCommand = ''
+                ${pkgs.rust.envVars.setEnv} cargo build --locked --offline --release -p symbolon-app --bins \
+                  --target ${hostTriple} --features tauri/custom-protocol
+              '';
+            }
+          );
+          # The desktop app: Tauri's own build (frontend, then Rust) through nixpkgs' hooks, on
+          # dependencies cached per lockfile like the CLI's.
+          symbolon-app = craneLib.mkCargoDerivation (
+            appArgs
+            // rec {
+              src = lib.fileset.toSource {
+                root = ./.;
+                fileset = lib.fileset.unions [
+                  ./Cargo.toml
+                  ./Cargo.lock
+                  ./crates
+                  ./design
+                  # The token build writes this page; its directory must exist.
+                  ./docs/design/tokens.md
+                ];
+              };
+              cargoArtifacts = appDeps;
+              doInstallCargoArtifacts = false;
+              buildAndTestSubdir = "crates/symbolon-app";
+              pnpmRoot = uiRoot;
+              pnpmDeps = pkgs.fetchPnpmDeps {
+                inherit (appArgs) pname version;
+                inherit src;
+                sourceRoot = "${src.name}/${uiRoot}";
+                fetcherVersion = 5;
+                hash = "sha256-v1pzWU2UZ01I0ZhiqSM6voIhtWL5M9txpxK3AXRRj2I=";
+              };
+              nativeBuildInputs = appArgs.nativeBuildInputs ++ [
+                pkgs.nodejs_24
+                pkgs.pnpm
+                pkgs.pnpmConfigHook
+              ];
+              buildPhaseCargoCommand = "";
+              buildPhase = "tauriBuildHook";
+              installPhase = "tauriInstallHook";
+              postInstall = installAgent;
+              meta = {
+                description = "Desktop app to compare file locations and see how exactly they differ";
+                inherit license;
+                mainProgram = "symbolon-app";
+                platforms = lib.platforms.linux;
+              };
+            }
+          );
         in
         {
           inherit symbolon symbolon-app symbolon-agent;
