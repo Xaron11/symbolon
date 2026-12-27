@@ -7,6 +7,8 @@
 mod changes;
 mod copies;
 mod faults;
+mod review;
+mod undo;
 
 use std::collections::BTreeMap;
 use std::fs;

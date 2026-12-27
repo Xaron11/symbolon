@@ -24,6 +24,30 @@ pub(crate) fn not_followed() -> io::Error {
     )
 }
 
+/// A file got its new name but may still have the old one as well.
+#[cfg(feature = "exec")]
+#[derive(Debug, thiserror::Error)]
+#[error("the file may have two names now: {0}")]
+struct TwoNames(io::Error);
+
+/// Whether a rename failed halfway, so that nobody may clean up either name without looking.
+#[cfg(feature = "exec")]
+pub(crate) fn has_two_names(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.downcast_ref::<TwoNames>().is_some())
+}
+
+/// The result of removing the old name after linking the new one. The new name is never taken
+/// back: a share can lose the connection after it removed the old one.
+#[cfg(feature = "exec")]
+fn unlinked(removed: io::Result<()>) -> io::Result<()> {
+    match removed {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io::Error::other(TwoNames(e))),
+        _ => Ok(()),
+    }
+}
+
 /// What a name in a [`Dir`] stands for.
 #[cfg(feature = "exec")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +105,25 @@ mod tests {
             assert_eq!(fs::read(root.path().join("sub/new")).unwrap(), b"old");
             to.sync().unwrap();
         }
+    }
+
+    /// The removal may have failed only for us: a share can lose the connection after doing it.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_whose_old_name_stays_is_not_taken_back() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("from");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a"), "a").unwrap();
+        let from = Dir::open(root.path(), Path::new("from"), false).unwrap();
+        let to = Dir::open(root.path(), Path::new("to"), true).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        let error = from.link_new(name("a"), &to, name("a")).unwrap_err();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(has_two_names(&error), "{error}");
+        assert_eq!(names(&folder), ["a"]);
+        assert_eq!(names(&root.path().join("to")), ["a"]);
     }
 
     #[test]

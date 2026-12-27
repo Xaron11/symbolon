@@ -1,6 +1,7 @@
 //! Applying a plan's actions, one thread for each backup.
 
 use std::io;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -8,18 +9,21 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Sender;
 
 use super::recover::Settled;
-use super::{ExecError, ExecEvent, ExecOptions, ExecSummary, Place, StoppedSide};
+use super::{Checkpoint, ExecError, ExecEvent, ExecOptions, ExecSummary, Place, StoppedSide};
 use crate::catalog::Catalog;
 use crate::hash::HashAlgo;
-use crate::plan::journal::Journal;
+use crate::plan::journal::{Journal, Mode};
 use crate::plan::{Action, ActionFilter, ActionStatus, PlanError, PlanId, Plans};
 use crate::query::Page;
 use crate::scan::Control;
 
+/// Actions read from the catalog at once.
+const BATCH: u32 = 500;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 /// What the threads of a run share.
 pub(super) struct Run {
+    pub(super) mode: Mode,
     pub(super) catalog: Catalog,
     pub(super) plan: PlanId,
     pub(super) id: String,
@@ -47,6 +51,8 @@ pub(super) enum Stop {
         source: io::Error,
     },
     Cancelled,
+    /// Nothing was changed, and going on with this backup makes no sense.
+    Hopeless(String),
     /// It could be neither finished nor taken back. Its status stays, for recovery to look at.
     Unsettled(String),
     /// The journal could not be written, so going on would not be safe.
@@ -62,12 +68,12 @@ impl From<PlanError> for Stop {
 }
 
 impl Run {
-    /// Applies what is left of the plan to `backups`.
+    /// Applies or undoes what is left of the plan on `backups`.
     pub(super) fn all(&self, backups: &[Place]) -> Result<ExecSummary, ExecError> {
         let results: Vec<_> = std::thread::scope(|scope| {
             let threads: Vec<_> = backups
                 .iter()
-                .map(|place| scope.spawn(move || Side { run: self, place }.apply()))
+                .map(|place| scope.spawn(move || Side { run: self, place }.work()))
                 .collect();
             threads
                 .into_iter()
@@ -84,7 +90,12 @@ impl Run {
             total.cancelled |= side.cancelled;
             total.stopped.extend(side.stopped);
         }
-        Journal::open(&self.catalog)?.finish(self.plan)?;
+        if let Some(checkpoint) = &self.options.checkpoint
+            && checkpoint("", Checkpoint::Finishing).is_err()
+        {
+            return Err(ExecError::Panicked);
+        }
+        Journal::open(&self.catalog)?.finish()?;
         self.report(true);
         Ok(total)
     }
@@ -125,107 +136,158 @@ impl Side<'_> {
         self.run.report(false);
     }
 
-    fn apply(&self) -> Result<ExecSummary, ExecError> {
-        let run = self.run;
-        let mut journal = Journal::open(&run.catalog)?;
-        let plans = Plans::open(&run.catalog)?;
+    fn work(&self) -> Result<ExecSummary, ExecError> {
+        let mut journal = Journal::open(&self.run.catalog)?;
+        let plans = Plans::open(&self.run.catalog)?;
+        let mut summary = ExecSummary::default();
+        match self.run.mode {
+            Mode::Apply => self.apply(&plans, &mut journal, &mut summary)?,
+            Mode::Undo => self.undo(&plans, &mut journal, &mut summary)?,
+        }
+        Ok(summary)
+    }
+
+    fn apply(
+        &self,
+        plans: &Plans,
+        journal: &mut Journal,
+        summary: &mut ExecSummary,
+    ) -> Result<(), ExecError> {
         let filter = ActionFilter::default()
             .side(self.place.side)
             .ticked(true)
             .statuses(ActionStatus::UNFINISHED);
-        let mut summary = ExecSummary::default();
-        let mut page = Page::first(500);
+        let mut page = Page::first(BATCH);
         loop {
-            let actions = plans.actions(run.plan, &filter, &page)?;
+            let actions = plans.actions(self.run.plan, &filter, &page)?;
             for action in &actions.items {
-                if self.is_cancelled() {
-                    summary.cancelled = true;
-                    return Ok(summary);
+                if self.turn(journal, action, summary)?.is_break() {
+                    return Ok(());
                 }
-                if let Some(reason) = self.gone(action) {
-                    self.give_up(reason, &mut summary);
-                    return Ok(summary);
-                }
-                let result = if action.status == ActionStatus::Planned {
-                    self.perform(&mut journal, action)
-                } else {
-                    match self.settle(&mut journal, action) {
-                        Ok(Settled::Done(bytes)) => Ok(bytes),
-                        Ok(Settled::Undone) => {
-                            journal.unchanged(action.id, ActionStatus::Planned, None)?;
-                            self.perform(&mut journal, action)
-                        }
-                        // The status stays, because it says where to look.
-                        Err(Stop::Cancelled) => {
-                            summary.cancelled = true;
-                            return Ok(summary);
-                        }
-                        Err(stop) => Err(stop),
-                    }
-                };
-                let (status, detail) = match result {
-                    Ok(bytes) => {
-                        summary.done += 1;
-                        summary.bytes += bytes;
-                        (ActionStatus::Done, None)
-                    }
-                    Err(Stop::Journal(error)) => return Err(error.into()),
-                    Err(Stop::Crashed) => return Err(ExecError::Panicked),
-                    Err(Stop::Cancelled) => {
-                        journal.unchanged(action.id, ActionStatus::Planned, None)?;
-                        summary.cancelled = true;
-                        return Ok(summary);
-                    }
-                    Err(Stop::Unsettled(reason)) => {
-                        self.give_up(reason, &mut summary);
-                        return Ok(summary);
-                    }
-                    Err(stop) => {
-                        if let Some(reason) = self.hopeless(action, &stop) {
-                            journal.unchanged(action.id, ActionStatus::Planned, None)?;
-                            self.give_up(reason, &mut summary);
-                            return Ok(summary);
-                        }
-                        let (status, detail) = match stop {
-                            Stop::Failed { context, source } => {
-                                summary.failed += 1;
-                                (ActionStatus::Failed, format!("{context}: {source}"))
-                            }
-                            Stop::Skipped(detail) => {
-                                summary.skipped += 1;
-                                (ActionStatus::Skipped, detail)
-                            }
-                            Stop::Cancelled
-                            | Stop::Unsettled(_)
-                            | Stop::Journal(_)
-                            | Stop::Crashed => continue,
-                        };
-                        journal.unchanged(action.id, status, Some(&detail))?;
-                        (status, Some(detail))
-                    }
-                };
-                run.progress.actions.fetch_add(1, Ordering::Relaxed);
-                run.emit(ExecEvent::Action {
-                    id: action.id,
-                    status,
-                    detail,
-                });
-                run.report(false);
             }
             match actions.next {
                 Some(next) => page.after = Some(next),
-                None => return Ok(summary),
+                None => return Ok(()),
             }
         }
     }
 
-    fn give_up(&self, reason: String, summary: &mut ExecSummary) {
+    /// The newest action first, because a later one may use a path that an earlier one freed.
+    fn undo(
+        &self,
+        plans: &Plans,
+        journal: &mut Journal,
+        summary: &mut ExecSummary,
+    ) -> Result<(), ExecError> {
+        let mut before = i64::MAX;
+        loop {
+            let actions = plans.undoable(self.run.plan, self.place.side, before, BATCH)?;
+            let Some((last, _)) = actions.last() else {
+                return Ok(());
+            };
+            before = *last;
+            for (_, action) in &actions {
+                if self.turn(journal, action, summary)?.is_break() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// Deals with one action; breaks if the ones after it must wait for another run.
+    fn turn(
+        &self,
+        journal: &mut Journal,
+        action: &Action,
+        summary: &mut ExecSummary,
+    ) -> Result<ControlFlow<()>, ExecError> {
+        let run = self.run;
+        if self.is_cancelled() {
+            summary.cancelled = true;
+            return Ok(ControlFlow::Break(()));
+        }
+        if let Some(reason) = self.gone(action) {
+            return Ok(self.give_up(reason, summary));
+        }
+        let result = match run.mode {
+            Mode::Apply => self.apply_action(journal, action).map(Some),
+            Mode::Undo => self.undo_action(journal, action),
+        };
+        let (status, detail) = match result {
+            // It had not been done, so there was nothing to undo.
+            Ok(None) => return Ok(ControlFlow::Continue(())),
+            Ok(Some(bytes)) => {
+                summary.done += 1;
+                summary.bytes += bytes;
+                let status = match run.mode {
+                    Mode::Apply => ActionStatus::Done,
+                    Mode::Undo => ActionStatus::Undone,
+                };
+                (status, None)
+            }
+            Err(Stop::Failed { context, source }) => {
+                summary.failed += 1;
+                (ActionStatus::Failed, Some(format!("{context}: {source}")))
+            }
+            Err(Stop::Skipped(detail)) => {
+                summary.skipped += 1;
+                (ActionStatus::Skipped, Some(detail))
+            }
+            Err(Stop::Unsettled(reason) | Stop::Hopeless(reason)) => {
+                return Ok(self.give_up(reason, summary));
+            }
+            Err(Stop::Cancelled) => {
+                summary.cancelled = true;
+                return Ok(ControlFlow::Break(()));
+            }
+            Err(Stop::Journal(error)) => return Err(error.into()),
+            Err(Stop::Crashed) => return Err(ExecError::Panicked),
+        };
+        if let Some(detail) = &detail {
+            match run.mode {
+                Mode::Apply => journal.unchanged(action.id, status, Some(detail))?,
+                // What failed is still done, so that it can be tried again.
+                Mode::Undo if status == ActionStatus::Failed => {
+                    journal.kept(action.id, ActionStatus::Done, detail)?;
+                }
+                Mode::Undo => journal.kept(action.id, status, detail)?,
+            }
+        }
+        run.progress.actions.fetch_add(1, Ordering::Relaxed);
+        run.emit(ExecEvent::Action {
+            id: action.id,
+            status,
+            detail,
+        });
+        run.report(false);
+        Ok(ControlFlow::Continue(()))
+    }
+
+    /// Finishes what an earlier run left of `action`, or does it from the start.
+    fn apply_action(&self, journal: &mut Journal, action: &Action) -> Result<u64, Stop> {
+        if action.status != ActionStatus::Planned {
+            match self.settle(journal, action)? {
+                Settled::Done(bytes) => return Ok(bytes),
+                Settled::Undone => journal.unchanged(action.id, ActionStatus::Planned, None)?,
+            }
+        }
+        let result = self
+            .perform(journal, action)
+            .map_err(|stop| self.unless_hopeless(action, stop));
+        if let Err(Stop::Cancelled | Stop::Hopeless(_)) = &result {
+            journal.unchanged(action.id, ActionStatus::Planned, None)?;
+        }
+        result
+    }
+
+    fn give_up(&self, reason: String, summary: &mut ExecSummary) -> ControlFlow<()> {
         let stopped = StoppedSide {
             label: self.place.location.label.clone(),
             reason,
         };
         self.run.emit(ExecEvent::SideStopped(stopped.clone()));
         summary.stopped.push(stopped);
+        ControlFlow::Break(())
     }
 
     pub(super) fn source_of(&self, action: &Action) -> Option<&Place> {
@@ -241,18 +303,23 @@ impl Side<'_> {
             .or_else(|| self.source_of(action)?.gone(catalog))
     }
 
-    /// Why the actions after one that ended with `stop` would end the same way.
-    fn hopeless(&self, action: &Action, stop: &Stop) -> Option<String> {
-        if let Stop::Failed { context, source } = stop
-            && matches!(
-                source.kind(),
-                io::ErrorKind::StorageFull
-                    | io::ErrorKind::QuotaExceeded
-                    | io::ErrorKind::ReadOnlyFilesystem
-            )
-        {
-            return Some(format!("{context}: {source}"));
+    /// `stop`, or [`Stop::Hopeless`] if the actions after this one would end the same way.
+    pub(super) fn unless_hopeless(&self, action: &Action, stop: Stop) -> Stop {
+        match &stop {
+            Stop::Failed { context, source }
+                if matches!(
+                    source.kind(),
+                    io::ErrorKind::StorageFull
+                        | io::ErrorKind::QuotaExceeded
+                        | io::ErrorKind::ReadOnlyFilesystem
+                ) =>
+            {
+                Stop::Hopeless(format!("{context}: {source}"))
+            }
+            Stop::Failed { .. } | Stop::Skipped(_) => {
+                self.gone(action).map_or(stop, Stop::Hopeless)
+            }
+            _ => stop,
         }
-        self.gone(action)
     }
 }

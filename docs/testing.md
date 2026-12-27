@@ -35,7 +35,7 @@ nextest profiles live in `.config/nextest.toml`; `just test-ci` uses `--profile 
 - **Hermetic.** Tests create their own trees in tempdirs and never touch the user's home or real devices.
 - **Frontend tests share state.** For speed, vitest runs the test files of a worker in one jsdom instead of a fresh one per file. The setup file reloads the app's own modules for each file, so `vi.mock` works as usual; a test that changes globals, the DOM or a package's state restores it (`afterEach`, `vi.restoreAllMocks()`), or the leak fails another file.
 - **Edge cases are first-class.** Integration trees cover moves, renames, duplicates, Unicode NFC/NFD, case collisions, non-UTF-8 names (Unix), symlinks and cycles, permission errors, files changing during hashing, and empty files.
-- **Failures and partial states.** Cancellation, crashes mid-scan (resume) and vanished devices are tested, not just happy paths. Write operations (M7) get fault-injection tests.
+- **Failures and partial states.** Cancellation, crashes mid-scan (resume) and vanished devices are tested, not just happy paths. Applying and undoing a plan is stopped at every step (`tests/exec`): nothing may be lost, and starting again must finish it.
 - **Bug fixes start with a failing test.**
 - **Property tests** run a fixed number of cases in CI (200 for the comparison and plan models). Run more locally after touching the engine: `PROPTEST_CASES=3000 cargo nextest run --release -p symbolon-core --test compare_model`. Failing inputs are shrunk and saved under `proptest-regressions/`; commit those files.
 - **Snapshots** (`insta`) are for stable, human-readable output (CLI tables, JSON reports). Review every snapshot change.

@@ -12,13 +12,13 @@ use symbolon_core::plan::{ActionKind, ActionStatus, PlanId, PlanStatus};
 
 use super::{Fixture, collect, confirmed, tree};
 
-const SOURCE: [(&str, &str); 4] = [
+pub(super) const SOURCE: [(&str, &str); 4] = [
     ("changed", "new version"),
     ("new/here", "moved"),
     ("d/added", "added"),
     ("same", "same"),
 ];
-const BACKUP: [(&str, &str); 4] = [
+pub(super) const BACKUP: [(&str, &str); 4] = [
     ("changed", "old"),
     ("old/there", "moved"),
     ("extra/x", "extra"),
@@ -26,7 +26,7 @@ const BACKUP: [(&str, &str); 4] = [
 ];
 
 /// Options that count the steps and die at step `at`.
-fn crash_at(at: usize) -> (ExecOptions, Arc<AtomicUsize>) {
+pub(super) fn crash_at(at: usize) -> (ExecOptions, Arc<AtomicUsize>) {
     let steps = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&steps);
     let options = confirmed().checkpoint(move |_, _| {
@@ -39,7 +39,7 @@ fn crash_at(at: usize) -> (ExecOptions, Arc<AtomicUsize>) {
     (options, steps)
 }
 
-fn crash_when(step: Checkpoint) -> ExecOptions {
+pub(super) fn crash_when(step: Checkpoint) -> ExecOptions {
     confirmed().checkpoint(move |_, reached| {
         if reached == step {
             Err(Fault::Crash)
@@ -49,7 +49,7 @@ fn crash_when(step: Checkpoint) -> ExecOptions {
     })
 }
 
-fn crash(f: &Fixture, plan: PlanId, options: ExecOptions) {
+pub(super) fn crash(f: &Fixture, plan: PlanId, options: ExecOptions) {
     let result = Executor::start(&f.catalog, plan, options).unwrap().wait();
     assert!(matches!(result, Err(ExecError::Panicked)), "{result:?}");
 }
@@ -65,7 +65,7 @@ fn everything(f: &Fixture) -> BTreeMap<String, String> {
 }
 
 /// Files in quarantine by their original path.
-fn quarantined(f: &Fixture, plan: PlanId) -> BTreeMap<String, String> {
+pub(super) fn quarantined(f: &Fixture, plan: PlanId) -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
     let kept = f.quarantine(plan).join("files");
     if kept.exists() {
@@ -82,10 +82,10 @@ fn a_crash_at_any_step_loses_nothing() {
     let run = Executor::start(&whole.catalog, plan, options).unwrap();
     run.wait().unwrap();
     let steps = steps.load(Ordering::SeqCst);
-    // Copy 6, replace 8, move 2, quarantine 2.
-    assert_eq!(steps, 18);
+    // Copy 6, replace 8, move 2, quarantine 2, and the end of the run.
+    assert_eq!(steps, 19);
 
-    for at in 0..steps {
+    for at in 0..steps - 1 {
         let f = Fixture::pair(&SOURCE, &BACKUP);
         let plan = f.plan();
         crash(&f, plan, crash_at(at).0);

@@ -26,20 +26,20 @@ The people it is for keep backups on local drives, pendrives and Samba shares. S
 ### Writing
 
 7. **Beneath the root only.** Every folder on the way is opened without following links, as [ADR-0015](0015-opening-files-beneath-the-root.md) does for reading.
-8. **Copies are verified.** A file is written under a temporary name in its destination folder, flushed, read back and hashed, then renamed into place.
-9. **Nothing is replaced.** The final rename fails if the name is taken. Filesystems without such a rename (FAT and some shares) get a check followed by a rename. A file that another program creates between the two would be lost. Symbolon's own processes exclude each other with the location lock ([ADR-0012](0012-scan-lock.md)).
+8. **Copies are verified.** A file is written under a temporary name in its destination folder, flushed, read back and hashed, then renamed into place. It keeps the modification time, but not permissions, owners or extended attributes.
+9. **Nothing is replaced.** The final rename fails if the name is taken. Filesystems without such a rename (FAT and some shares) get a check followed by a rename. A file that another program creates between the two would be lost. Where hard links work, the file gets its new name as a second link and then loses the old one; a file that another program puts under the old name between the two would be lost. Symbolon's own processes exclude each other with the location lock ([ADR-0012](0012-scan-lock.md)).
 10. **Stale files are skipped.** Source and destination must still have the size, modification time and kind that the plan recorded.
 
 ### Quarantine
 
 11. **Removed and replaced files move** to `.symbolon/quarantine/<run>/files/<original path>` in the same location. A manifest line is written and flushed before each move, so files can be restored without the catalog.
-12. **Emptying the quarantine is the only permanent deletion**, and it only happens on request.
+12. **Emptying the quarantine is the only permanent deletion**, and it only happens on request. It deletes only files that the manifest lists, and refuses runs of a plan that is not finished.
 
 ### Journal and recovery
 
 13. **The plan's actions are the journal.** Each one records its status before the step it describes. These writes use `synchronous = FULL`, because the catalog's usual `NORMAL` can lose the last commits when the power fails. Plans stay when their location is removed from the catalog.
-14. **After a crash, the disk decides.** Recovery compares the files it finds with the states the journal recorded, and finishes or takes back the action. If they match neither, it touches nothing and reports what it found.
-15. **Undo** works through finished actions in reverse. Files changed since then are left alone and reported.
+14. **After a crash, the disk decides.** Recovery compares the files it finds with the states the journal recorded, and finishes or takes back the action. If they match neither, it leaves those files alone and reports what it found. Its own temporary files are removed.
+15. **Undo** works through finished actions in reverse. Files changed since then are left alone and reported. What the plan had written moves to a quarantine run of its own, named after the first with `-undo` added. Folders that were created stay.
 
 ## Consequences
 

@@ -2,14 +2,16 @@
 //! without delete sharing, so it cannot be renamed or replaced while a file in it is used.
 
 use std::ffi::OsStr;
+#[cfg(feature = "exec")]
+use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Component, Path, PathBuf};
 
-#[cfg(feature = "exec")]
-use super::Found;
 use super::not_followed;
+#[cfg(feature = "exec")]
+use super::{Found, has_two_names, unlinked};
 #[cfg(feature = "exec")]
 use crate::source::{EntryKind, system_time_to_ns};
 
@@ -112,6 +114,7 @@ impl Dir {
     /// Opens the file `name` for adding to its end, creating it if it is missing.
     pub(crate) fn append(&self, name: &OsStr) -> io::Result<File> {
         let file = OpenOptions::new()
+            .read(true)
             .append(true)
             .create(true)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
@@ -152,7 +155,7 @@ impl Dir {
     pub(crate) fn rename_new(&self, name: &OsStr, to: &Self, to_name: &OsStr) -> io::Result<()> {
         match self.link_new(name, to, to_name) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
-            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => Err(e),
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices || has_two_names(&e) => Err(e),
             Err(_) => self.rename_checked(name, to, to_name),
             Ok(()) => Ok(()),
         }
@@ -161,10 +164,7 @@ impl Dir {
     /// [`Dir::rename_new`] through a second hard link, which never replaces a name either.
     pub(super) fn link_new(&self, name: &OsStr, to: &Self, to_name: &OsStr) -> io::Result<()> {
         std::fs::hard_link(self.path.join(name), to.path.join(to_name))?;
-        // Without this the file would keep both names.
-        self.remove_file(name).inspect_err(|_| {
-            to.remove_file(to_name).ok();
-        })
+        unlinked(self.remove_file(name))
     }
 
     /// [`Dir::rename_new`] for filesystems without hard links. A file created by another
@@ -184,6 +184,18 @@ impl Dir {
     /// Deletes the file `name`.
     pub(crate) fn remove_file(&self, name: &OsStr) -> io::Result<()> {
         std::fs::remove_file(self.path.join(name))
+    }
+
+    /// Deletes the directory `name` if it is empty.
+    pub(crate) fn remove_dir(&self, name: &OsStr) -> io::Result<()> {
+        std::fs::remove_dir(self.path.join(name))
+    }
+
+    /// The names in the directory, in no particular order.
+    pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
+        std::fs::read_dir(&self.path)?
+            .map(|entry| Ok(entry?.file_name()))
+            .collect()
     }
 
     /// Windows cannot flush a directory; NTFS journals names itself.

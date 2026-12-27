@@ -12,6 +12,7 @@ mod copy;
 mod marker;
 mod quarantine;
 mod recover;
+mod undo;
 
 use std::fmt;
 use std::io;
@@ -22,12 +23,15 @@ use std::thread::JoinHandle;
 use crossbeam_channel::Receiver;
 
 use crate::catalog::{Catalog, CatalogError, Location, Whereabouts};
-use crate::plan::journal::{Journal, Pending};
+use crate::plan::journal::{Journal, Mode, Pending};
 use crate::plan::{ActionStatus, PlanError, PlanId, PlanInfo, PlanStatus, Plans};
 use crate::scan::Control;
 use crate::scan::lock::LocationLock;
 
 pub(crate) use self::marker::read_marker;
+pub use self::quarantine::{
+    LeftFile, QuarantineRun, QuarantineSummary, empty_quarantine, quarantine_runs, restore_run,
+};
 
 const EVENT_BUFFER: usize = 1024;
 
@@ -64,12 +68,26 @@ pub enum ExecError {
         /// The backup's label.
         label: String,
     },
-    /// The plan has no ticked actions left.
-    #[error("the plan has nothing left to apply")]
+    /// The plan has no ticked actions left, or none that could be undone.
+    #[error("nothing is left to do for the plan")]
     NothingToDo,
     /// The plan was discarded or undone.
     #[error("plan {0} can no longer be applied")]
     NotDraft(PlanId),
+    /// The location's quarantine has no run of this name.
+    #[error("the quarantine of {label:?} has no run {run_id:?}")]
+    NoSuchRun {
+        /// The location's label.
+        label: String,
+        /// The name as given.
+        run_id: String,
+    },
+    /// The quarantined files belong to a plan that stopped halfway and may still need them.
+    #[error("plan {plan} is not finished; continue or undo it first")]
+    Unfinished {
+        /// The plan.
+        plan: PlanId,
+    },
     /// A filesystem error.
     #[error("{context}: {source}")]
     Io {
@@ -103,6 +121,8 @@ pub enum Checkpoint {
     Publishing,
     /// It has its name, which is not recorded yet.
     Published,
+    /// Every action was handled, but the plan is not marked as finished. The label is empty.
+    Finishing,
 }
 
 /// What a test makes happen at a [`Checkpoint`].
@@ -236,91 +256,119 @@ impl Executor {
         plan: PlanId,
         options: ExecOptions,
     ) -> Result<ExecHandle, ExecError> {
-        let journal = Journal::open(catalog)?;
-        let plans = Plans::open(catalog)?;
-        let (info, pending) = applicable(&plans, &journal, plan)?;
+        launch(catalog, plan, options, Mode::Apply)
+    }
 
-        let mut backups = Vec::new();
-        let mut locks = Vec::new();
-        for side in &pending {
-            let place = Place::find(catalog, &info, side.side)?;
-            let Location {
-                fingerprint,
-                marker,
-                label,
-                ..
-            } = &place.location;
-            if fingerprint.is_none() && marker.is_none() && !options.confirmed.contains(label) {
-                return Err(ExecError::NeedsConfirmation {
-                    label: label.clone(),
-                    root: place.root,
-                });
-            }
-            let lock = LocationLock::try_acquire(catalog, &place.location)
-                .map_err(|source| ExecError::Io {
-                    context: format!("cannot lock location {label:?}"),
-                    source,
-                })?
-                .ok_or_else(|| ExecError::Busy {
-                    label: label.clone(),
-                })?;
-            locks.push(lock);
-            backups.push(place);
+    /// Takes back what applying `plan` did, or continues an undo that stopped early.
+    ///
+    /// Old versions, moved and removed files return to their places, and copied files move to
+    /// quarantine. Files that changed since then are left alone. Folders stay. A plan that is
+    /// being undone cannot be applied again, also if it had stopped before doing anything.
+    ///
+    /// # Errors
+    ///
+    /// Like [`Executor::start`]; [`ExecError::NothingToDo`] if the plan was never applied.
+    pub fn undo(
+        catalog: &Catalog,
+        plan: PlanId,
+        options: ExecOptions,
+    ) -> Result<ExecHandle, ExecError> {
+        launch(catalog, plan, options, Mode::Undo)
+    }
+}
+
+fn launch(
+    catalog: &Catalog,
+    plan: PlanId,
+    options: ExecOptions,
+    mode: Mode,
+) -> Result<ExecHandle, ExecError> {
+    let journal = Journal::open(catalog)?;
+    let plans = Plans::open(catalog)?;
+    let (info, pending) = startable(&plans, &journal, plan, mode)?;
+
+    let mut backups = Vec::new();
+    let mut locks = Vec::new();
+    for side in &pending {
+        let place = Place::find(catalog, &info, side.side)?;
+        let Location {
+            fingerprint,
+            marker,
+            label,
+            ..
+        } = &place.location;
+        if fingerprint.is_none() && marker.is_none() && !options.confirmed.contains(label) {
+            return Err(ExecError::NeedsConfirmation {
+                label: label.clone(),
+                root: place.root,
+            });
         }
-        let sources = journal
-            .sources(plan)?
-            .into_iter()
-            .map(|side| Place::find(catalog, &info, side))
-            .collect::<Result<Vec<_>, _>>()?;
-        // Another process may have applied the plan just before the locks were taken.
-        let (info, pending) = applicable(&plans, &journal, plan)?;
+        locks.push(place.lock(catalog)?);
+        backups.push(place);
+    }
+    let sources = match mode {
+        Mode::Apply => journal.sources(plan)?,
+        Mode::Undo => Vec::new(),
+    };
+    let sources = sources
+        .into_iter()
+        .map(|side| Place::find(catalog, &info, side))
+        .collect::<Result<Vec<_>, _>>()?;
+    // Another process may have dealt with the plan just before the locks were taken.
+    let (info, pending) = startable(&plans, &journal, plan, mode)?;
 
+    if mode == Mode::Apply {
         for place in &mut backups {
             marker::ensure_marker(catalog, &place.location, &place.root)?;
             place.location = catalog.location(&place.location.label)?;
         }
-        let id = journal.begin(plan)?;
-
-        let (sender, events) = crossbeam_channel::bounded(EVENT_BUFFER);
-        let control = Arc::new(Control::default());
-        sender
-            .send(ExecEvent::Started {
-                actions: pending.iter().map(|side| side.actions).sum(),
-                bytes: pending.iter().map(|side| side.bytes).sum(),
-            })
-            .ok();
-        let run = apply::Run {
-            catalog: catalog.clone(),
-            id,
-            plan,
-            algo: info.hash_algo,
-            sources,
-            options,
-            control: Arc::clone(&control),
-            events: sender.clone(),
-            progress: apply::Progress::default(),
-        };
-        let thread = std::thread::Builder::new()
-            .name(format!("symbolon-apply-{plan}"))
-            .spawn(move || {
-                let result = run.all(&backups);
-                drop(locks);
-                if let Ok(summary) = &result {
-                    // Waits for room: the work is done and the backups are free.
-                    sender.send(ExecEvent::Finished(summary.clone())).ok();
-                }
-                result
-            })
-            .map_err(|source| ExecError::Io {
-                context: "cannot start a thread".to_owned(),
-                source,
-            })?;
-        Ok(ExecHandle {
-            events,
-            control,
-            thread,
-        })
     }
+    let id = journal.begin(plan, mode)?;
+
+    let (sender, events) = crossbeam_channel::bounded(EVENT_BUFFER);
+    let control = Arc::new(Control::default());
+    let bytes = match mode {
+        Mode::Apply => pending.iter().map(|side| side.bytes).sum(),
+        Mode::Undo => 0,
+    };
+    sender
+        .send(ExecEvent::Started {
+            actions: pending.iter().map(|side| side.actions).sum(),
+            bytes,
+        })
+        .ok();
+    let run = apply::Run {
+        mode,
+        catalog: catalog.clone(),
+        id,
+        plan,
+        algo: info.hash_algo,
+        sources,
+        options,
+        control: Arc::clone(&control),
+        events: sender.clone(),
+        progress: apply::Progress::default(),
+    };
+    let thread = std::thread::Builder::new()
+        .name(format!("symbolon-apply-{plan}"))
+        .spawn(move || {
+            let result = run.all(&backups);
+            drop(locks);
+            if let Ok(summary) = &result {
+                // Waits for room: the work is done and the backups are free.
+                sender.send(ExecEvent::Finished(summary.clone())).ok();
+            }
+            result
+        })
+        .map_err(|source| ExecError::Io {
+            context: "cannot start a thread".to_owned(),
+            source,
+        })?;
+    Ok(ExecHandle {
+        events,
+        control,
+        thread,
+    })
 }
 
 impl Executor {
@@ -335,22 +383,28 @@ impl Executor {
     }
 }
 
-/// The plan and what is left to do, if it can be applied.
-fn applicable(
+/// The plan and what is left to do, if it can be applied or undone.
+fn startable(
     plans: &Plans,
     journal: &Journal,
     plan: PlanId,
+    mode: Mode,
 ) -> Result<(PlanInfo, Vec<Pending>), ExecError> {
+    journal.finish()?;
     let info = plans.get(plan)?;
-    match info.status {
-        PlanStatus::Draft | PlanStatus::Applying => {}
-        PlanStatus::Applied => return Err(ExecError::NothingToDo),
-        PlanStatus::Undoing | PlanStatus::Undone | PlanStatus::Discarded => {
+    match (mode, info.status) {
+        (Mode::Apply, PlanStatus::Draft | PlanStatus::Applying)
+        | (Mode::Undo, PlanStatus::Applying | PlanStatus::Applied | PlanStatus::Undoing) => {}
+        (Mode::Apply, PlanStatus::Applied) | (Mode::Undo, _) => {
+            return Err(ExecError::NothingToDo);
+        }
+        (Mode::Apply, PlanStatus::Undoing | PlanStatus::Undone | PlanStatus::Discarded) => {
             return Err(ExecError::NotDraft(plan));
         }
     }
-    let pending = journal.pending(plan)?;
-    if pending.is_empty() {
+    let pending = journal.pending(plan, mode)?;
+    // Undoing a plan that did nothing yet is how to drop it.
+    if pending.is_empty() && !(mode == Mode::Undo && info.status == PlanStatus::Applying) {
         return Err(ExecError::NothingToDo);
     }
     Ok((info, pending))
@@ -371,7 +425,11 @@ impl Place {
         if planned.location.is_none() {
             return Err(CatalogError::LocationNotFound(planned.label.clone()).into());
         }
-        let location = catalog.location(&planned.label)?;
+        Self::at(catalog, &planned.label, side)
+    }
+
+    fn at(catalog: &Catalog, label: &str, side: usize) -> Result<Self, ExecError> {
+        let location = catalog.location(label)?;
         match catalog.locate_location(&location)? {
             Whereabouts::Here(root) => Ok(Self {
                 side,
@@ -383,6 +441,18 @@ impl Place {
                 whereabouts,
             }),
         }
+    }
+
+    fn lock(&self, catalog: &Catalog) -> Result<LocationLock, ExecError> {
+        let label = &self.location.label;
+        LocationLock::try_acquire(catalog, &self.location)
+            .map_err(|source| ExecError::Io {
+                context: format!("cannot lock location {label:?}"),
+                source,
+            })?
+            .ok_or_else(|| ExecError::Busy {
+                label: label.clone(),
+            })
     }
 
     /// Why the files are no longer where they were found; `None` if they are.

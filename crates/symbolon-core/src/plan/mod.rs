@@ -585,6 +585,30 @@ impl Plans {
         Ok(PageOf { items, next })
     }
 
+    /// Up to `limit` actions on one backup that undoing the plan has to look at, newest first,
+    /// with their positions; only those before the position `before`.
+    #[cfg(feature = "exec")]
+    pub(crate) fn undoable(
+        &self,
+        id: PlanId,
+        side: usize,
+        before: i64,
+        limit: u32,
+    ) -> Result<Vec<(i64, Action)>, PlanError> {
+        let context = self.context(id)?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {ACTION_COLUMNS} FROM plan_actions
+             WHERE plan_id = ?1 AND {} AND dst_side = ?2 AND seq < ?3 ORDER BY seq DESC LIMIT ?4",
+            journal::UNDOABLE
+        ))?;
+        let rows = stmt.query_map(params![id.0, side, before, limit], RawAction::from_row)?;
+        rows.map(|raw| {
+            let raw = raw?;
+            Ok((raw.seq, raw.into_action(&context)?))
+        })
+        .collect()
+    }
+
     /// Ticks or unticks the `selection` of a draft and returns how many actions changed.
     /// [`ActionKind::Problem`] is never ticked.
     ///

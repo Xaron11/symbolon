@@ -8,6 +8,7 @@ use super::Checkpoint;
 use super::apply::{Side, Stop};
 use super::copy::check_source;
 use super::quarantine::{Reason, displace};
+use super::recover::At;
 use crate::beneath::{self, Dir};
 use crate::catalog::CatalogError;
 use crate::pathkey::RelPath;
@@ -26,6 +27,10 @@ pub(super) struct Spot<'a> {
 }
 
 impl<'a> Spot<'a> {
+    pub(super) fn at(&self) -> At<'_> {
+        (&self.folder, &self.name)
+    }
+
     pub(super) fn new(path: &'a RelPath) -> Result<Self, Stop> {
         let native = native(path)?;
         Ok(Self {
@@ -105,13 +110,7 @@ impl Side<'_> {
             });
         match result {
             Ok(new) => self.written(journal, action, &dir, &to, new),
-            Err(stop @ (Stop::Crashed | Stop::Unsettled(_))) => Err(stop),
-            Err(stop) => Err(match dir.remove_file(&temp) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                    Stop::Unsettled(format!("cannot remove a temporary file: {e}"))
-                }
-                _ => stop,
-            }),
+            Err(stop) => Err(without_temp(&dir, &temp, stop)),
         }
     }
 
@@ -146,7 +145,12 @@ impl Side<'_> {
             Err(stop) => stop,
         };
         match kept.rename_new(&to.name, dir, &to.name) {
-            Ok(()) => Err(stop),
+            Ok(()) => {
+                dir.sync()
+                    .and_then(|()| kept.sync())
+                    .map_err(|e| unsynced(&e))?;
+                Err(stop)
+            }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(replaced_by_other()),
             Err(e) => Err(Stop::Unsettled(format!(
                 "cannot put the old version of {} back from quarantine: {e}",
@@ -243,12 +247,24 @@ impl Side<'_> {
         check_old(dir, &spot.name, old)?;
         journal.step(action.id, ActionStatus::Displacing)?;
         self.checkpoint(Checkpoint::Displacing)?;
+        self.set_aside(&self.run.id, dir, spot, old, reason)
+    }
+
+    /// Moves the file at `spot` into the quarantine of `run`.
+    pub(super) fn set_aside(
+        &self,
+        run: &str,
+        dir: &Dir,
+        spot: &Spot<'_>,
+        state: &FileState,
+        reason: Reason,
+    ) -> Result<Dir, Stop> {
         displace(
             &self.place.root,
-            &self.run.id,
+            run,
             (dir, &spot.folder, &spot.name),
             spot.path,
-            old,
+            state,
             reason,
         )
     }
@@ -262,6 +278,14 @@ impl Side<'_> {
         (to, to_name): (&Dir, &OsStr),
     ) -> Result<(), Stop> {
         journal.step(action.id, ActionStatus::Publishing)?;
+        self.rename_new((from, name), (to, to_name))
+    }
+
+    pub(super) fn rename_new(
+        &self,
+        (from, name): (&Dir, &OsStr),
+        (to, to_name): (&Dir, &OsStr),
+    ) -> Result<(), Stop> {
         self.checkpoint(Checkpoint::Publishing)?;
         from.rename_new(name, to, to_name).map_err(|source| {
             if source.kind() == io::ErrorKind::AlreadyExists {
@@ -283,8 +307,25 @@ impl Side<'_> {
         Ok(journal.done(action.id, self.place.location.id, effect)?)
     }
 
+    /// Opens a folder of the backup. A folder that is created could be in an empty mount point
+    /// after the drive went away, so the location is checked before and after that. From then on
+    /// the open folder stays on its filesystem.
     pub(super) fn folder(&self, path: &Path, create: bool) -> Result<Dir, Stop> {
-        Dir::open(&self.place.root, path, create).map_err(failed(OPEN_FOLDER))
+        if create {
+            self.still_there()?;
+        }
+        let dir = Dir::open(&self.place.root, path, create).map_err(failed(OPEN_FOLDER))?;
+        if create {
+            self.still_there()?;
+        }
+        Ok(dir)
+    }
+
+    fn still_there(&self) -> Result<(), Stop> {
+        match self.place.gone(&self.run.catalog) {
+            Some(reason) => Err(Stop::Hopeless(reason)),
+            None => Ok(()),
+        }
     }
 
     /// The folder of a file that the plan found at `spot`.
@@ -342,6 +383,19 @@ fn taken() -> Stop {
     Stop::Skipped("there is already something at the destination".into())
 }
 
+/// Removes the temporary file after an action ended with `stop`, unless it must be looked at again.
+pub(super) fn without_temp(dir: &Dir, temp: &OsStr, stop: Stop) -> Stop {
+    if matches!(stop, Stop::Crashed | Stop::Unsettled(_)) {
+        return stop;
+    }
+    match dir.remove_file(temp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            Stop::Unsettled(format!("cannot remove a temporary file: {e}"))
+        }
+        _ => stop,
+    }
+}
+
 /// For a replacement whose old version cannot return, because its place is taken.
 pub(super) fn replaced_by_other() -> Stop {
     Stop::Skipped("a file appeared at the destination; the old version is in quarantine".into())
@@ -353,6 +407,9 @@ fn missing() -> Stop {
 
 pub(super) fn failed(context: &'static str) -> impl Fn(io::Error) -> Stop {
     move |source| {
+        if beneath::has_two_names(&source) {
+            return Stop::Unsettled(format!("{context}: {source}"));
+        }
         if source.kind() == io::ErrorKind::CrossesDevices {
             return Stop::Failed {
                 context,

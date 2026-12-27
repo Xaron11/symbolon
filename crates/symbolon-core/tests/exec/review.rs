@@ -1,0 +1,240 @@
+//! Rare timing and files that are not quite what the catalog says.
+
+use std::fs;
+
+use crossbeam_channel::bounded;
+use symbolon_core::exec::{
+    Checkpoint, ExecError, ExecOptions, ExecSummary, Executor, Fault, empty_quarantine,
+    quarantine_runs, restore_run,
+};
+use symbolon_core::plan::{PlanId, PlanStatus};
+
+use super::faults::{BACKUP, SOURCE, crash, crash_at, crash_when, quarantined};
+use super::{Fixture, confirmed, tree};
+
+fn undo(f: &Fixture, plan: PlanId) -> Result<ExecSummary, ExecError> {
+    Executor::undo(&f.catalog, plan, ExecOptions::default())?.wait()
+}
+
+/// A backup with other content than the catalog says, at the same size and time.
+fn quietly_edited() -> Fixture {
+    let f = Fixture::pair(
+        &[("a", "new version"), ("to", "moved")],
+        &[("a", "old"), ("from", "moved"), ("gone", "xyz")],
+    );
+    f.write("bak", "a", "OLD", 1_000);
+    f.write("bak", "from", "MOVED", 1_000);
+    f.write("bak", "gone", "XYZ", 1_000);
+    f
+}
+
+#[test]
+fn quietly_edited_files_survive_a_crash_and_an_undo() {
+    let applied = tree(&[("a", "new version"), ("to", "MOVED")]);
+    let before = tree(&[("a", "OLD"), ("from", "MOVED"), ("gone", "XYZ")]);
+    // Replace 8, move 2, quarantine 2.
+    for at in 0..12 {
+        let f = quietly_edited();
+        let plan = f.plan();
+        crash(&f, plan, crash_at(at).0);
+        let summary = f.apply(plan).unwrap();
+        assert_eq!((summary.skipped, summary.failed), (0, 0), "step {at}");
+        assert_eq!(f.files("bak"), applied, "step {at}");
+        let kept = tree(&[("a", "OLD"), ("gone", "XYZ")]);
+        assert_eq!(quarantined(&f, plan), kept, "step {at}");
+        assert_eq!(undo(&f, plan).unwrap().done, 3, "step {at}");
+        assert_eq!(f.files("bak"), before, "step {at}");
+    }
+    // Replace 4, move 2, quarantine 2.
+    for at in 0..8 {
+        let f = quietly_edited();
+        let plan = f.plan();
+        f.apply(plan).unwrap();
+        let run = Executor::undo(&f.catalog, plan, crash_at(at).0).unwrap();
+        assert!(run.wait().is_err());
+        let summary = undo(&f, plan).unwrap();
+        assert_eq!((summary.skipped, summary.failed), (0, 0), "step {at}");
+        assert_eq!(f.files("bak"), before, "step {at}");
+    }
+}
+
+#[test]
+fn nothing_is_written_to_an_empty_mount_point() {
+    let f = Fixture::pair(&[("d/a", "1"), ("d/b", "2")], &[]);
+    let plan = f.plan();
+    let (root, away) = (f.root("bak"), f.root("away"));
+    let options = confirmed().checkpoint(move |_, step| {
+        if step == Checkpoint::Started && !away.exists() {
+            fs::rename(&root, &away).map_err(Fault::Error)?;
+            fs::create_dir(&root).map_err(Fault::Error)?;
+        }
+        Ok(())
+    });
+    let run = Executor::start(&f.catalog, plan, options).unwrap();
+    let summary = run.wait().unwrap();
+    assert_eq!((summary.done, summary.stopped.len()), (0, 1));
+    assert_eq!(fs::read_dir(f.root("bak")).unwrap().count(), 0);
+    assert_eq!(f.statuses(plan), ["d/a: planned", "d/b: planned"]);
+}
+
+#[test]
+fn a_run_that_died_at_its_very_end_is_finished() {
+    let f = Fixture::pair(&SOURCE, &BACKUP);
+    let plan = f.plan();
+    crash(&f, plan, crash_when(Checkpoint::Finishing));
+    assert_eq!(f.info(plan).status, PlanStatus::Applying);
+    assert!(matches!(f.apply(plan), Err(ExecError::NothingToDo)));
+    assert_eq!(f.info(plan).status, PlanStatus::Applied);
+
+    let dies = crash_when(Checkpoint::Finishing);
+    let run = Executor::undo(&f.catalog, plan, dies).unwrap();
+    assert!(run.wait().is_err());
+    // Asking for unfinished plans, or using the quarantine, is enough.
+    assert_eq!(Executor::unfinished(&f.catalog).unwrap(), []);
+    assert_eq!(f.info(plan).status, PlanStatus::Undone);
+
+    let f = Fixture::pair(&SOURCE, &BACKUP);
+    let plan = f.plan();
+    crash(&f, plan, crash_when(Checkpoint::Finishing));
+    let run = f.info(plan).run_id.unwrap();
+    assert_eq!(
+        empty_quarantine(&f.catalog, "bak", &[run]).unwrap().files,
+        2
+    );
+}
+
+#[test]
+fn a_run_that_did_nothing_can_be_dropped() {
+    let f = Fixture::pair(&[("a", "1")], &[]);
+    let plan = f.plan();
+    let options = confirmed().checkpoint(|_, step| match step {
+        Checkpoint::TempWritten => Err(Fault::Error(std::io::ErrorKind::StorageFull.into())),
+        _ => Ok(()),
+    });
+    let run = Executor::start(&f.catalog, plan, options).unwrap();
+    assert_eq!(run.wait().unwrap().stopped.len(), 1);
+    assert_eq!(Executor::unfinished(&f.catalog).unwrap(), [plan]);
+    assert_eq!(undo(&f, plan).unwrap().done, 0);
+    assert_eq!(f.info(plan).status, PlanStatus::Undone);
+    assert_eq!(Executor::unfinished(&f.catalog).unwrap(), []);
+}
+
+#[test]
+fn removing_a_location_does_not_lock_its_quarantine() {
+    let f = Fixture::pair(&[("a", "new version")], &[("a", "old")]);
+    let plan = f.plan();
+    crash(&f, plan, crash_when(Checkpoint::Displaced));
+    let run = f.info(plan).run_id.unwrap();
+    f.catalog.remove_location("bak").unwrap();
+    assert_eq!(Executor::unfinished(&f.catalog).unwrap(), []);
+    f.location("bak", &[]);
+    assert_eq!(restore_run(&f.catalog, "bak", &run).unwrap().files, 1);
+    assert_eq!(f.files("bak")["a"], "old");
+}
+
+#[test]
+fn cancelling_an_undo_leaves_a_whole_file() {
+    let f = Fixture::pair(&[("a", "new version")], &[("a", "old")]);
+    let plan = f.plan();
+    f.apply(plan).unwrap();
+    let (reached, wait_reached) = bounded(1);
+    let (release, wait_release) = bounded::<()>(0);
+    let options = ExecOptions::default().checkpoint(move |_, step| {
+        if step == Checkpoint::Displaced {
+            reached.send(()).ok();
+            wait_release.recv().ok();
+        }
+        Ok(())
+    });
+    let run = Executor::undo(&f.catalog, plan, options).unwrap();
+    wait_reached.recv().unwrap();
+    run.cancel();
+    drop(release);
+    run.wait().unwrap();
+    assert_eq!(f.files("bak"), tree(&[("a", "old")]));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_undo_that_failed_can_be_tried_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let f = Fixture::pair(&[("d/a", "1")], &[]);
+    let plan = f.plan();
+    f.apply(plan).unwrap();
+    let set = |path: &std::path::Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let folder = f.root("bak").join("d");
+    set(&folder, 0o555);
+    let summary = undo(&f, plan).unwrap();
+    set(&folder, 0o755);
+    assert_eq!((summary.done, summary.failed), (0, 1));
+    assert!(f.actions(plan)[0].detail.is_some());
+    assert_eq!(f.info(plan).status, PlanStatus::Undoing);
+    assert_eq!(undo(&f, plan).unwrap().done, 1);
+    assert_eq!(f.files("bak"), tree(&[]));
+}
+
+#[test]
+fn a_run_needs_its_exact_name() {
+    let f = Fixture::pair(&[("k", "k")], &[("k", "k"), ("gone", "g")]);
+    let plan = f.plan();
+    f.apply(plan).unwrap();
+    let run = f.info(plan).run_id.unwrap();
+    // A filesystem that ignores case opens the same folder under this name.
+    let shouted = format!("X{run}");
+    fs::rename(
+        f.quarantine(plan),
+        f.quarantine(plan).with_file_name(&shouted),
+    )
+    .unwrap();
+    for wrong in [
+        run.as_str(),
+        &format!("{shouted}/"),
+        &format!("./{shouted}"),
+    ] {
+        let refused = restore_run(&f.catalog, "bak", wrong);
+        assert!(
+            matches!(refused, Err(ExecError::NoSuchRun { .. })),
+            "{wrong}"
+        );
+    }
+}
+
+#[test]
+fn a_damaged_run_does_not_hide_the_others() {
+    let f = Fixture::pair(&[("k", "k")], &[("k", "k"), ("d/gone", "g")]);
+    let plan = f.plan();
+    f.apply(plan).unwrap();
+    let files = f.quarantine(plan).join("files");
+    fs::remove_dir_all(files.join("d")).unwrap();
+    fs::write(files.join("d"), "a file where a folder should be").unwrap();
+    let runs = quarantine_runs(&f.root("bak")).unwrap();
+    assert_eq!((runs.len(), runs[0].files), (1, 0));
+}
+
+/// A file that has two names for a moment is set aside before one goes.
+#[test]
+fn a_twin_set_aside_by_a_crash_is_cleaned_up() {
+    let f = Fixture::pair(&[("new", "content")], &[("old", "content")]);
+    let plan = f.plan();
+    crash(&f, plan, crash_when(Checkpoint::Publishing));
+    let (root, id) = (f.root("bak"), f.actions(plan)[0].id);
+    let run = f.info(plan).run_id.unwrap();
+    let aside = root.join(format!(".symbolon-tmp-{run}-{id}-twin"));
+    fs::hard_link(root.join("old"), root.join("new")).unwrap();
+    fs::rename(root.join("old"), &aside).unwrap();
+    f.apply(plan).unwrap();
+    assert_eq!(f.files("bak"), f.files("src"));
+
+    // Both were one name, which the crash left aside.
+    let f = Fixture::pair(&[("new", "content")], &[("old", "content")]);
+    let plan = f.plan();
+    crash(&f, plan, crash_when(Checkpoint::Publishing));
+    let (root, id) = (f.root("bak"), f.actions(plan)[0].id);
+    let run = f.info(plan).run_id.unwrap();
+    let aside = root.join(format!(".symbolon-tmp-{run}-{id}-twin"));
+    fs::rename(root.join("old"), &aside).unwrap();
+    f.apply(plan).unwrap();
+    assert_eq!(f.files("bak"), f.files("src"));
+}

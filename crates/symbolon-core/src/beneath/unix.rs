@@ -1,8 +1,12 @@
 //! Every directory is opened relative to its parent with `O_NOFOLLOW`.
 
 use std::ffi::OsStr;
+#[cfg(feature = "exec")]
+use std::ffi::OsString;
 use std::fs::File;
 use std::io;
+#[cfg(feature = "exec")]
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Component, Path};
 
 use rustix::fs::{CWD, Mode, OFlags, openat};
@@ -13,9 +17,9 @@ use rustix::{
     io::Errno,
 };
 
-#[cfg(feature = "exec")]
-use super::Found;
 use super::not_followed;
+#[cfg(feature = "exec")]
+use super::{Found, has_two_names, unlinked};
 #[cfg(feature = "exec")]
 use crate::source::EntryKind;
 
@@ -137,7 +141,7 @@ impl Dir {
         }
         match self.link_new(name, to, to_name) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
-            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => Err(e),
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices || has_two_names(&e) => Err(e),
             Err(_) => self.rename_checked(name, to, to_name),
             Ok(()) => Ok(()),
         }
@@ -146,10 +150,7 @@ impl Dir {
     /// [`Dir::rename_new`] through a second hard link, which never replaces a name either.
     pub(super) fn link_new(&self, name: &OsStr, to: &Self, to_name: &OsStr) -> io::Result<()> {
         linkat(&self.fd, name, &to.fd, to_name, AtFlags::empty())?;
-        // Without this the file would keep both names.
-        self.remove_file(name).inspect_err(|_| {
-            to.remove_file(to_name).ok();
-        })
+        unlinked(self.remove_file(name))
     }
 
     /// [`Dir::rename_new`] for filesystems without hard links. A file created by another
@@ -169,6 +170,24 @@ impl Dir {
     /// Deletes the file `name`.
     pub(crate) fn remove_file(&self, name: &OsStr) -> io::Result<()> {
         Ok(unlinkat(&self.fd, name, AtFlags::empty())?)
+    }
+
+    /// Deletes the directory `name` if it is empty.
+    pub(crate) fn remove_dir(&self, name: &OsStr) -> io::Result<()> {
+        Ok(unlinkat(&self.fd, name, AtFlags::REMOVEDIR)?)
+    }
+
+    /// The names in the directory, in no particular order.
+    pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
+        let mut names = Vec::new();
+        for entry in rustix::fs::Dir::read_from(&self.fd)? {
+            let entry = entry?;
+            let name = entry.file_name().to_bytes();
+            if name != b"." && name != b".." {
+                names.push(OsStr::from_bytes(name).to_owned());
+            }
+        }
+        Ok(names)
     }
 
     /// Writes the directory's names to the disk, where the filesystem supports it.
