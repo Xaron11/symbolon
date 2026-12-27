@@ -73,6 +73,16 @@ Walking all 221,000 rows by cursor in pages of 1,000, as `symbolon diff` does, t
 
 Building both size indexes with every comparison added 0.28 s to the 2.1 s comparison, so they are built on the first size-ordered read instead. `just test-acceptance` fails if a last page takes 50 ms or more.
 
+### Large plans (M7, 2026-12-27)
+
+A plan with 220,000 changes: the 200k files and 20k empty folders of one location, copied to an empty one. Machine: Intel Core i7-1260P, NVMe SSD (btrfs), release build. The specification sets no target.
+
+| Step                                      | Time   |
+| ----------------------------------------- | ------ |
+| Make the plan, with the comparison opened | 1.4 s  |
+| Last 100 changes, by offset               | 8 ms   |
+| Untick every change                       | 280 ms |
+
 ### Against the targets in the specification (§11)
 
 - **Walk 200k files in seconds on SSD:** met. Walking alone runs at about 540k entries/s, so 200k files take under half a second; a full eager first scan of 200k small files is about 6–7 s.

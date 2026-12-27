@@ -25,6 +25,7 @@
 //! | [`compare`]   | `Comparison` of two or more sides: categories, summary, rows, resolving |
 //! | [`catalog`]   | SQLite catalog: opening, migrations, locations, export and import       |
 //! | [`plan`]      | Reviewable lists of changes that make backups match a source (M7)       |
+//! | `exec`        | `Executor`: apply, continue and undo plans; quarantine (feature `exec`) |
 //! | [`pathkey`]   | Lossless relative paths and normalized matching keys                    |
 //! | [`hash`]      | Hash algorithms, streaming full digests and partial digests             |
 //! | [`identity`]  | Device fingerprints: finding a location's device again                  |
