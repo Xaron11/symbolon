@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use symbolon_core::catalog::{Catalog, HashPolicy, NewLocation, Whereabouts};
 use symbolon_core::compare::{CompareOptions, Comparison, Side};
 use symbolon_core::identity::{Mount, Volumes};
+use symbolon_core::query::Query;
 use symbolon_core::scan::{ScanError, ScanOptions, Scanner};
 
 /// A mount table the test changes as it "plugs" devices in.
@@ -305,4 +306,70 @@ fn comparisons_never_hash_a_location_whose_device_is_elsewhere() {
         )
         .unwrap();
     assert_eq!(hashed, None);
+}
+
+/// A location without a fingerprint (a network share), scanned with one file.
+fn scanned_share(machine: &Machine) -> PathBuf {
+    machine.mounts.set(&[]);
+    let root = machine.path("share");
+    fs::write(root.join("a.txt"), "a").unwrap();
+    machine
+        .catalog
+        .add_location(NewLocation::local("share", &root))
+        .unwrap();
+    scan(machine, ScanOptions::default()).unwrap();
+    root
+}
+
+fn scan(machine: &Machine, options: ScanOptions) -> Result<u64, ScanError> {
+    let summary = Scanner::start(&machine.catalog, "share", options)?.wait()?;
+    Ok(summary.counts.files)
+}
+
+#[test]
+fn an_emptied_root_without_a_fingerprint_is_not_scanned() {
+    let machine = Machine::new();
+    let root = scanned_share(&machine);
+    fs::remove_file(root.join("a.txt")).unwrap();
+
+    assert_eq!(
+        machine.catalog.locate("share").unwrap(),
+        Whereabouts::LooksUnmounted { root: root.clone() }
+    );
+    let refused = scan(&machine, ScanOptions::default());
+    assert!(
+        matches!(refused, Err(ScanError::LooksUnmounted { ref label, .. }) if label == "share")
+    );
+    let query = Query::open(&machine.catalog).unwrap();
+    assert_eq!(query.location_stats("share").unwrap().files, 1);
+
+    assert_eq!(
+        scan(&machine, ScanOptions::default().accept_empty(true)).unwrap(),
+        0
+    );
+    assert_eq!(query.location_stats("share").unwrap().files, 0);
+}
+
+#[test]
+fn a_root_that_was_always_empty_is_scanned() {
+    let machine = Machine::new();
+    machine.mounts.set(&[]);
+    let root = machine.path("share");
+    machine
+        .catalog
+        .add_location(NewLocation::local("share", &root))
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(scan(&machine, ScanOptions::default()).unwrap(), 0);
+    }
+}
+
+#[test]
+fn an_emptied_root_with_its_fingerprint_is_scanned() {
+    let machine = Machine::new();
+    let root = scanned_share(&machine);
+    machine.mounts.set(&[(Some("disk"), machine.dir.path())]);
+    scan(&machine, ScanOptions::default()).unwrap();
+    fs::remove_file(root.join("a.txt")).unwrap();
+    assert_eq!(scan(&machine, ScanOptions::default()).unwrap(), 0);
 }

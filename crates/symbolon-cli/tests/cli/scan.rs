@@ -219,3 +219,25 @@ fn last_scan_status(env: &Env) -> impl Fn() -> Option<String> + '_ {
             .map(str::to_owned)
     }
 }
+
+#[test]
+fn an_emptied_location_is_scanned_only_with_yes() {
+    let env = env_with("lazy");
+    env.ok(&["scan", "photos"]);
+    std::fs::remove_dir_all(env.path("photos")).unwrap();
+    std::fs::create_dir(env.path("photos")).unwrap();
+
+    let run = env.run(&["scan", "photos"]);
+    assert_eq!(run.code, 4, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("[TMP]/photos is empty"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("--yes"), "{}", run.stderr);
+    // Scanning everything skips it, like a drive that is not plugged in.
+    assert_eq!(scans(&env, &["--all"]).len(), 0);
+
+    let accepted = scans(&env, &["photos", "--yes"]);
+    assert_eq!(accepted[0]["files"], 0);
+}

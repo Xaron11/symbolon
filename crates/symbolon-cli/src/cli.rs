@@ -254,7 +254,7 @@ pub(crate) struct ScanArgs {
     #[arg(long, short)]
     pub(crate) verbose: bool,
     /// When another device (or an empty mount point) is at a location's root, scan what is
-    /// there as the location without asking
+    /// there as the location without asking; also when a location without a device ID was emptied
     #[arg(long, short)]
     pub(crate) yes: bool,
 }

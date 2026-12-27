@@ -80,6 +80,7 @@ impl From<ScanError> for ApiError {
             ScanError::Moved { .. } => ErrorKind::Moved,
             ScanError::Ambiguous { .. } => ErrorKind::Ambiguous,
             ScanError::OtherDevice { .. } => ErrorKind::OtherDevice,
+            ScanError::LooksUnmounted { .. } => ErrorKind::Unavailable,
             ScanError::NotScannable(_) | ScanError::Unsupported(_) => ErrorKind::NotScannable,
             ScanError::Lock(_) => ErrorKind::Io,
             ref _other => ErrorKind::Internal,

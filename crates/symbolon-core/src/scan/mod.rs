@@ -106,6 +106,16 @@ pub enum ScanError {
         /// What is at the root now.
         found: Option<Fingerprint>,
     },
+    /// The location's root is empty, although files were recorded there and nothing identifies
+    /// its device; scanning would record them all as gone. Accept it with
+    /// [`ScanOptions::accept_empty`].
+    #[error("location {label:?} looks unmounted: {} is empty, but files were recorded there", root.display())]
+    LooksUnmounted {
+        /// The location's label.
+        label: String,
+        /// The stored root.
+        root: PathBuf,
+    },
 }
 
 /// Database id of a scan.
@@ -191,6 +201,8 @@ pub struct ScanOptions {
     /// Send [`ScanEvent::FileDiscovered`] and [`ScanEvent::FileHashed`] for every file. Off by
     /// default: a large location would flood the client.
     pub file_events: bool,
+    /// Scan a location even if it looks unmounted ([`ScanError::LooksUnmounted`]).
+    pub accept_empty: bool,
     /// Minimum time between [`ScanEvent::Progress`] events.
     pub progress_interval: Duration,
 }
@@ -202,6 +214,7 @@ impl Default for ScanOptions {
             mtime_tolerance: Duration::ZERO,
             hash_all: false,
             file_events: false,
+            accept_empty: false,
             progress_interval: Duration::from_millis(100),
         }
     }
@@ -233,6 +246,13 @@ impl ScanOptions {
     #[must_use]
     pub fn file_events(mut self, file_events: bool) -> Self {
         self.file_events = file_events;
+        self
+    }
+
+    /// Sets [`ScanOptions::accept_empty`].
+    #[must_use]
+    pub fn accept_empty(mut self, accept_empty: bool) -> Self {
+        self.accept_empty = accept_empty;
         self
     }
 
@@ -388,6 +408,9 @@ impl Scanner {
                     expected,
                     found,
                 });
+            }
+            Whereabouts::LooksUnmounted { root } if !options.accept_empty => {
+                return Err(ScanError::LooksUnmounted { label, root });
             }
             // A missing root fails the walk like before; imported roots fail below.
             _ => {}

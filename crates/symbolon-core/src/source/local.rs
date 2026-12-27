@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
+use super::reserved::is_reserved;
 use super::{
     EntryKind, ReadSeek, Source, SourceEntry, SourceError, SourceWarning, WalkItem, WalkOutcome,
     WarningKind, system_time_to_ns,
@@ -16,7 +17,7 @@ use crate::pathkey::{PathEncoding, RelPath, push_native, valid_link_target};
 
 /// A directory tree on a local or mounted filesystem.
 ///
-/// Symlinks are recorded but never followed. On Unix, directories are tracked by device and
+/// Symlinks are recorded but never followed. Symbolon's own files (ADR-0028) are left out. On Unix, directories are tracked by device and
 /// inode, so a directory reachable twice (bind mounts) is reported as a
 /// [`WarningKind::Cycle`] instead of being walked again.
 #[derive(Debug)]
@@ -117,6 +118,9 @@ impl Source for LocalSource {
 
             let mut subdirs = Vec::new();
             for child in children {
+                if is_reserved(&child.file_name(), rel.is_root()) {
+                    continue;
+                }
                 let native = child.path();
                 let Ok(child_rel) = rel.join(&child.file_name()) else {
                     continue;

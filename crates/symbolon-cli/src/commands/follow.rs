@@ -11,6 +11,8 @@ use crate::prompt;
 /// Whether a location can be read now.
 pub(super) enum Ready {
     Yes,
+    /// Its root is empty, and the user said that is right.
+    Empty,
     /// Not read, and why.
     Skip(String),
 }
@@ -80,6 +82,24 @@ pub(super) fn prepare(
                     "location {label:?} expects device {expected} at {}, but {found} is there; \
                      plug its device in, or pass --yes to scan what is there as {label:?}",
                     shown(&root)
+                ))
+            }
+        }
+        Whereabouts::LooksUnmounted { root } => {
+            let state = format!(
+                "location {label:?} looks unmounted: {} is empty, but files were recorded there",
+                shown(&root)
+            );
+            if accept_other
+                || (prompt::interactive()
+                    && prompt::yes(&format!("{state}. Scan it anyway, recording them as gone?"))?)
+            {
+                Ready::Empty
+            } else if prompt::interactive() {
+                Ready::Skip(format!("{label}: not scanned"))
+            } else {
+                Ready::Skip(format!(
+                    "{state}; mount its drive or share, or pass --yes if the files are really gone"
                 ))
             }
         }
