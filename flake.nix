@@ -230,7 +230,7 @@
               inherit (finalAttrs) pname version src;
               sourceRoot = "${finalAttrs.src.name}/${uiRoot}";
               fetcherVersion = 5;
-              hash = "sha256-m6CUdARzc+Tljw+qSCnH61Osu0puz7ge8PYGWtVcaX8=";
+              hash = "sha256-v1pzWU2UZ01I0ZhiqSM6voIhtWL5M9txpxK3AXRRj2I=";
             };
             nativeBuildInputs = with pkgs; [
               cargo-tauri.hook
