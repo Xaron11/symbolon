@@ -47,7 +47,7 @@
 <div class="sy-composition">
 	<div class="bar" role="group" aria-label={label}>
 		{#each shown as segment, i (segment.category)}
-			{@const shownInfo = info(segment.category)}
+			{const shownInfo = $derived(info(segment.category))}
 			<button
 				type="button"
 				class="segment"
@@ -63,7 +63,7 @@
 			></button>
 		{/each}
 	</div>
-	<table class:sy-visually-hidden={!showTable}>
+	<table class={{ 'sy-visually-hidden': !showTable }}>
 		<thead>
 			<tr>
 				<th scope="col">Category</th>

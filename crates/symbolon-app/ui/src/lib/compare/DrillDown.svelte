@@ -109,8 +109,7 @@
 	</div>
 	<!-- Escape closes the panel before the list or tree sees it. -->
 	<div
-		class="body"
-		class:with-detail={selected !== undefined}
+		class={['body', { 'with-detail': selected !== undefined }]}
 		role="presentation"
 		onkeydowncapture={(event) => {
 			if (event.key === 'Escape' && selected) {

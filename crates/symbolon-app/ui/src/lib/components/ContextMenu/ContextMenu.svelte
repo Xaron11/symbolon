@@ -22,7 +22,7 @@
 				{#if 'separator' in item}
 					<ContextMenu.Separator class="sy-separator" />
 				{:else}
-					{@const Icon = item.icon}
+					{const Icon = $derived(item.icon)}
 					<ContextMenu.Item
 						class="sy-option"
 						disabled={item.disabled ?? false}

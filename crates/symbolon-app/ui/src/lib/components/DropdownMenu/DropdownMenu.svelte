@@ -29,7 +29,7 @@
 				{#if 'separator' in item}
 					<DropdownMenu.Separator class="sy-separator" />
 				{:else}
-					{@const Icon = item.icon}
+					{const Icon = $derived(item.icon)}
 					<DropdownMenu.Item
 						class="sy-option"
 						disabled={item.disabled ?? false}

@@ -226,10 +226,10 @@
 		{#snippet actions()}<a href="/locations">Back to Locations</a>{/snippet}
 	</EmptyState>
 {:else}
-	{@const status = statusInfo(location.status)}
-	{@const blocked = scanBlocked(location.status)}
-	{@const Icon = status.icon}
-	{@const last = location.lastScan}
+	{const status = $derived(statusInfo(location.status))}
+	{const blocked = $derived(scanBlocked(location.status))}
+	{const Icon = $derived(status.icon)}
+	{const last = $derived(location.lastScan)}
 	<div class="detail">
 		<header class="head">
 			<div class="title">

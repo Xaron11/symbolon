@@ -35,7 +35,7 @@
 	<p class="summary">{rowSummary(row, sides)}</p>
 	{#if row.assumed}<p class="note">Equal by size and time only; not verified.</p>{/if}
 	{#each perSide as { side, cells } (side)}
-		<section class="side" class:missing={cells.length === 0}>
+		<section class={['side', { missing: cells.length === 0 }]}>
 			<h4>{label(side)}</h4>
 			{#if cells.length === 0}
 				<p class="absent">Not on {label(side)}</p>
