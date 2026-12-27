@@ -33,16 +33,46 @@ impl Read for Reader<'_> {
     }
 }
 
+/// Gives `to` the permissions of `from`; `false` if its filesystem cannot store them.
+#[cfg(unix)]
+fn copy_permissions(from: &File, to: &File) -> io::Result<bool> {
+    use std::os::unix::fs::PermissionsExt as _;
+    // Without the special bits, which would act for whoever owns the copy. The owner can always
+    // read it, because the source may only be readable through its group.
+    let mode = (from.metadata()?.permissions().mode() & 0o777) | 0o400;
+    match to.set_permissions(std::fs::Permissions::from_mode(mode)) {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::PermissionDenied
+                    | io::ErrorKind::Unsupported
+                    | io::ErrorKind::InvalidInput
+            ) =>
+        {
+            return Ok(false);
+        }
+        result => result?,
+    }
+    Ok(to.metadata()?.permissions().mode() & 0o777 == mode)
+}
+
+#[cfg(not(unix))]
+#[expect(clippy::unnecessary_wraps, reason = "same signature as on Unix")]
+const fn copy_permissions(_: &File, _: &File) -> io::Result<bool> {
+    Ok(false)
+}
+
 impl Side<'_> {
     /// Copies `source`, which the plan recorded as `expected`, to the new file `temp` in `dir`, and
-    /// reads the copy back. Returns the state of the copy.
+    /// reads the copy back. Returns the state of the copy, and `false` if it lacks permissions that
+    /// the plan asks for.
     pub(super) fn copy_verified(
         &self,
         source: &File,
         expected: &FileState,
         dir: &Dir,
         temp: &OsStr,
-    ) -> Result<FileState, Stop> {
+    ) -> Result<(FileState, bool), Stop> {
         let failed = |context| move |source| Stop::Failed { context, source };
         let mut copy = dir
             .create_new(temp)
@@ -61,6 +91,8 @@ impl Side<'_> {
         modified
             .and_then(|time| copy.set_modified(time))
             .map_err(failed("cannot set the modification time"))?;
+        let permissions = !self.run.permissions
+            || copy_permissions(source, &copy).map_err(failed("cannot set the permissions"))?;
         copy.sync_all()
             .map_err(failed("cannot write the file to the disk"))?;
         drop_cached(&copy);
@@ -81,11 +113,12 @@ impl Side<'_> {
             .and_then(|found| found.ok_or_else(|| io::ErrorKind::NotFound.into()))
             .map_err(failed("cannot read the copy back"))?;
         self.checkpoint(Checkpoint::TempVerified)?;
-        Ok(FileState {
+        let state = FileState {
             size: found.size,
             mtime_ns: found.mtime_ns,
             digest: stored,
-        })
+        };
+        Ok((state, permissions))
     }
 
     /// The digest of `file`; `None` if it does not have `size` bytes.

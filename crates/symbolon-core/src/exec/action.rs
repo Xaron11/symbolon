@@ -60,7 +60,8 @@ impl Side<'_> {
 
     fn create_folder(&self, journal: &mut Journal, action: &Action) -> Result<(), Stop> {
         let path = &action.target.path;
-        self.folder(&native(path)?, true)?;
+        let folders = path.ancestors().chain([path.clone()]).collect();
+        self.new_folder(journal, &native(path)?, folders)?;
         let effect = Effect {
             folder: Some(path),
             ..Effect::default()
@@ -94,22 +95,28 @@ impl Side<'_> {
         let temp = self.temp_name(action);
         journal.started(action.id, &temp)?;
         self.checkpoint(Checkpoint::Started)?;
-        let dir = self.folder(&to.folder, true)?;
+        let dir = self.new_folder(journal, &to.folder, to.path.ancestors().collect())?;
         let temp = OsString::from(temp);
-        let result = self
-            .copy_verified(&file, expected, &dir, &temp)
-            .and_then(|new| {
-                journal.copied(action.id, &new)?;
-                self.checkpoint(Checkpoint::Copied)?;
-                if action.kind == ActionKind::Replace {
-                    self.replace(journal, action, &dir, &temp, &to)?;
-                } else {
-                    self.publish(journal, action, (&dir, &temp), (&dir, &to.name))?;
-                }
-                Ok(new)
-            });
+        let result =
+            self.copy_verified(&file, expected, &dir, &temp)
+                .and_then(|(new, permissions)| {
+                    journal.copied(action.id, &new)?;
+                    self.checkpoint(Checkpoint::Copied)?;
+                    if action.kind == ActionKind::Replace {
+                        self.replace(journal, action, &dir, &temp, &to)?;
+                    } else {
+                        self.publish(journal, action, (&dir, &temp), (&dir, &to.name))?;
+                    }
+                    Ok((new, permissions))
+                });
         match result {
-            Ok(new) => self.written(journal, action, &dir, &to, new),
+            Ok((new, permissions)) => {
+                if !permissions {
+                    self.without_permissions
+                        .set(self.without_permissions.get() + 1);
+                }
+                self.written(journal, action, &dir, &to, new)
+            }
             Err(stop) => Err(without_temp(&dir, &temp, stop)),
         }
     }
@@ -166,7 +173,7 @@ impl Side<'_> {
         let from_dir = self.folder_of_file(&from)?;
         check_old(&from_dir, &from.name, state)?;
         self.check_vacant(&to)?;
-        let to_dir = self.folder(&to.folder, true)?;
+        let to_dir = self.new_folder(journal, &to.folder, to.path.ancestors().collect())?;
         self.publish(
             journal,
             action,
@@ -319,6 +326,45 @@ impl Side<'_> {
             self.still_there()?;
         }
         Ok(dir)
+    }
+
+    /// Opens the folder `path` of the backup and creates what is missing of it, so that undoing the
+    /// plan can remove it again. `folders` are the folders that `path` consists of.
+    fn new_folder(
+        &self,
+        journal: &Journal,
+        path: &Path,
+        folders: Vec<RelPath>,
+    ) -> Result<Dir, Stop> {
+        self.still_there()?;
+        let mut created = Vec::new();
+        let dir = Dir::open_with(&self.place.root, path, Some(&mut created));
+        self.still_there()?;
+        // Recorded only now: after a crash in between, a folder stays, but none that someone else
+        // created is ever removed.
+        let created: Vec<_> = folders
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| created.contains(index))
+            .map(|(_, folder)| folder)
+            .collect();
+        journal.created(self.run.plan, self.place.side, &created)?;
+        dir.map_err(failed(OPEN_FOLDER))
+    }
+
+    /// Removes a folder of the backup if it is empty; returns whether it is gone.
+    pub(super) fn remove_folder(&self, path: &RelPath) -> bool {
+        let Ok(spot) = Spot::new(path) else {
+            return false;
+        };
+        let removed = Dir::open(&self.place.root, &spot.folder, false).and_then(|dir| {
+            dir.remove_dir(&spot.name)?;
+            dir.sync()
+        });
+        match removed {
+            Ok(()) => true,
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
+        }
     }
 
     fn still_there(&self) -> Result<(), Stop> {

@@ -5,21 +5,26 @@ use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
 use super::{ActionStatus, FileState, PlanError, PlanId, PlanStatus};
 use crate::catalog::{Catalog, LocationId, now_ms};
-use crate::pathkey::RelPath;
+use crate::pathkey::{PathEncoding, RelPath};
 use crate::source::EntryKind;
 
-/// Whether an action is on a backup that is still in the catalog. Nothing can be done for others.
+/// Whether the side in column `$side` of a row in `$table` is a backup that is still in the
+/// catalog. Nothing can be done for others.
 macro_rules! reachable {
-    () => {
-        "dst_side IN (SELECT side_index FROM plan_sides s
-             WHERE s.plan_id = plan_actions.plan_id AND s.location_id IS NOT NULL)"
+    ($table:literal, $side:literal) => {
+        concat!(
+            $side,
+            " IN (SELECT s.side_index FROM plan_sides s WHERE s.plan_id = ",
+            $table,
+            ".plan_id AND s.location_id IS NOT NULL)"
+        )
     };
 }
 
 /// Ticked actions of a plan that are not finished.
 const UNFINISHED: &str = concat!(
     "ticked = 1 AND status IN ('planned', 'started', 'copied', 'displacing', 'publishing') AND ",
-    reachable!()
+    reachable!("plan_actions", "dst_side")
 );
 
 /// An entry the catalog did not list yet, as of the location's last scan.
@@ -33,8 +38,11 @@ FROM locations WHERE id = ?1";
 /// Actions of a plan that undoing it still has to look at.
 pub(super) const UNDOABLE: &str = concat!(
     "status IN ('done', 'started', 'copied', 'displacing', 'publishing') AND ",
-    reachable!()
+    reachable!("plan_actions", "dst_side")
 );
+
+/// Folders that the plan created and that undoing it has not looked at yet.
+const FOLDERS: &str = reachable!("plan_folders", "plan_folders.side_index");
 
 /// Whether a plan is being carried out or taken back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +57,14 @@ impl Mode {
         match self {
             Self::Apply => UNFINISHED,
             Self::Undo => UNDOABLE,
+        }
+    }
+
+    /// Condition for the created folders that are left.
+    const fn folders_left(self) -> &'static str {
+        match self {
+            Self::Apply => "0",
+            Self::Undo => FOLDERS,
         }
     }
 }
@@ -87,14 +103,18 @@ impl Journal {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The backups with actions left.
+    /// The backups with actions or, when undoing, folders left.
     pub(crate) fn pending(&self, plan: PlanId, mode: Mode) -> Result<Vec<Pending>, PlanError> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT dst_side, count(*), 
-                 sum(CASE WHEN kind IN ('copy', 'replace') THEN src_size ELSE 0 END)
-             FROM plan_actions
-             WHERE plan_id = ?1 AND {} GROUP BY dst_side ORDER BY dst_side",
-            mode.left()
+            "SELECT side, sum(actions), sum(bytes) FROM (
+                 SELECT dst_side AS side, 1 AS actions,
+                     CASE WHEN kind IN ('copy', 'replace') THEN src_size ELSE 0 END AS bytes
+                 FROM plan_actions WHERE plan_id = ?1 AND {}
+                 UNION ALL
+                 SELECT side_index, 0, 0 FROM plan_folders WHERE plan_id = ?1 AND {})
+             GROUP BY side ORDER BY side",
+            mode.left(),
+            mode.folders_left()
         ))?;
         let rows = stmt.query_map([plan.0], |row| {
             Ok(Pending {
@@ -138,8 +158,8 @@ impl Journal {
             .ok_or(PlanError::NotDraft(plan))
     }
 
-    /// Marks plans as applied or undone when no action is left, including those whose run died
-    /// just before that. A run that is still going has actions left.
+    /// Marks plans as applied or undone when nothing is left to do, including those whose run died
+    /// just before that. A run that is still going has something left.
     pub(crate) fn finish(&self) -> Result<(), PlanError> {
         for (mode, from, to) in [
             (Mode::Apply, PlanStatus::Applying, PlanStatus::Applied),
@@ -149,12 +169,76 @@ impl Journal {
                 &format!(
                     "UPDATE plans SET status = ?2, finished_at = ?3
                      WHERE status = ?1 AND NOT EXISTS (
-                         SELECT 1 FROM plan_actions WHERE plan_id = plans.id AND {})",
-                    mode.left()
+                         SELECT 1 FROM plan_actions WHERE plan_id = plans.id AND {})
+                       AND NOT EXISTS (
+                         SELECT 1 FROM plan_folders WHERE plan_id = plans.id AND {})",
+                    mode.left(),
+                    mode.folders_left()
                 ),
                 params![from.name(), to.name(), now_ms()],
             )?;
         }
+        Ok(())
+    }
+
+    /// The plan created these folders on the backup `side`.
+    pub(crate) fn created(
+        &self,
+        plan: PlanId,
+        side: usize,
+        folders: &[RelPath],
+    ) -> Result<(), PlanError> {
+        for folder in folders {
+            self.conn
+                .prepare_cached("INSERT OR IGNORE INTO plan_folders VALUES (?1, ?2, ?3)")?
+                .execute(params![plan.0, side, folder.as_bytes()])?;
+        }
+        Ok(())
+    }
+
+    /// The folders that the plan created on the backup `side`, the innermost first. There are none
+    /// while actions are left to undo, which may still have files in them.
+    pub(crate) fn folders(
+        &self,
+        plan: PlanId,
+        side: usize,
+        encoding: PathEncoding,
+    ) -> Result<Vec<RelPath>, PlanError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT path_raw FROM plan_folders
+             WHERE plan_id = ?1 AND side_index = ?2 AND NOT EXISTS (
+                 SELECT 1 FROM plan_actions WHERE plan_id = ?1 AND dst_side = ?2 AND {UNDOABLE})
+             ORDER BY path_raw DESC"
+        ))?;
+        let rows = stmt.query_map(params![plan.0, side], |row| row.get(0))?;
+        rows.map(|raw| Ok(super::stored_path(encoding, raw?)?))
+            .collect()
+    }
+
+    /// Undoing the plan dealt with a folder it had created: it was `removed`, or it stays.
+    pub(crate) fn folder_settled(
+        &mut self,
+        plan: PlanId,
+        side: usize,
+        location: LocationId,
+        folder: &RelPath,
+        removed: bool,
+    ) -> Result<(), PlanError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM plan_folders WHERE plan_id = ?1 AND side_index = ?2 AND path_raw = ?3",
+            params![plan.0, side, folder.as_bytes()],
+        )?;
+        if removed {
+            let effect = Effect {
+                removed: Some(folder),
+                ..Effect::default()
+            };
+            update_entries(&tx, location, &effect)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -284,7 +368,7 @@ impl Journal {
 /// What a finished action changed in the backup.
 #[derive(Debug, Default)]
 pub(crate) struct Effect<'a> {
-    /// A file that is no longer at this path.
+    /// A file or folder that is no longer at this path.
     pub(crate) removed: Option<&'a RelPath>,
     /// A file that is at this path now.
     pub(crate) written: Option<(&'a RelPath, &'a FileState)>,

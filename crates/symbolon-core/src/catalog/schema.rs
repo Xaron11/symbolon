@@ -2,7 +2,7 @@
 //!
 //! Never edit a released migration; add a new one and a fixture (`docs/schema.md`).
 
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6];
 
 /// Schema version this build creates and understands.
 #[expect(
@@ -168,4 +168,15 @@ CREATE TABLE plan_actions (
 
 CREATE INDEX plan_actions_status ON plan_actions (plan_id, status);
 CREATE INDEX plan_actions_target ON plan_actions (dst_path_raw);
+";
+
+const V6: &str = r"
+ALTER TABLE plans ADD COLUMN permissions INTEGER NOT NULL DEFAULT 0 CHECK (permissions IN (0, 1));
+
+CREATE TABLE plan_folders (
+    plan_id INTEGER NOT NULL REFERENCES plans (id) ON DELETE CASCADE,
+    side_index INTEGER NOT NULL,
+    path_raw BLOB NOT NULL,
+    PRIMARY KEY (plan_id, side_index, path_raw)
+) STRICT, WITHOUT ROWID;
 ";

@@ -172,6 +172,7 @@ fn an_undo_that_failed_can_be_tried_again() {
     assert!(f.actions(plan)[0].detail.is_some());
     assert_eq!(f.info(plan).status, PlanStatus::Undoing);
     assert_eq!(undo(&f, plan).unwrap().done, 1);
+    assert!(!folder.exists());
     assert_eq!(f.files("bak"), tree(&[]));
 }
 

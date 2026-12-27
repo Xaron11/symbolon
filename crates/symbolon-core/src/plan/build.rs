@@ -36,6 +36,9 @@ pub struct PlanOptions {
     pub changed: Tick,
     /// Files only a backup has.
     pub extra: Tick,
+    /// Give copies the permissions of the source file. Off by default, because they often mean
+    /// nothing where a backup is read. Differences in permissions alone are not planned.
+    pub permissions: bool,
 }
 
 impl Default for PlanOptions {
@@ -44,6 +47,7 @@ impl Default for PlanOptions {
             new_files: Tick::Ticked,
             changed: Tick::Ticked,
             extra: Tick::Unticked,
+            permissions: false,
         }
     }
 }
@@ -92,7 +96,7 @@ impl Plans {
             unread: self.unread(&sides, cmp.options().keys)?,
         };
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let id = insert_plan(&tx, planner.hash_algo, &sides)?;
+        let id = insert_plan(&tx, planner.hash_algo, options.permissions, &sides)?;
         // Rows come in the comparison's order; the actions get theirs once all are known.
         tx.execute_batch(
             "DROP TABLE IF EXISTS temp.new_actions;
@@ -792,11 +796,12 @@ fn for_each_row(
 fn insert_plan(
     tx: &Transaction<'_>,
     algo: HashAlgo,
+    permissions: bool,
     sides: &[PlannedSide],
 ) -> Result<PlanId, PlanError> {
     tx.execute(
-        "INSERT INTO plans (created_at, status, hash_algo) VALUES (?1, 'draft', ?2)",
-        params![now_ms(), algo.name()],
+        "INSERT INTO plans (created_at, status, hash_algo, permissions) VALUES (?1, 'draft', ?2, ?3)",
+        params![now_ms(), algo.name(), permissions],
     )?;
     let id = PlanId::from_i64(tx.last_insert_rowid());
     for (index, side) in sides.iter().enumerate() {

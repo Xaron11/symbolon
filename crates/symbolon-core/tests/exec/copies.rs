@@ -310,3 +310,43 @@ fn unticked_actions_are_not_applied() {
     assert_eq!(f.statuses(plan), ["a: planned", "b: done"]);
     assert_eq!(f.info(plan).status, PlanStatus::Applied);
 }
+
+#[cfg(unix)]
+#[test]
+fn permissions_are_copied_only_when_asked() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use symbolon_core::plan::{PlanOptions, Role};
+    let mode = |path: std::path::PathBuf| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    // Executable, private, and with special bits, which are never copied.
+    let cases = [
+        ("run", 0o755, 0o755),
+        ("key", 0o600, 0o600),
+        ("ro", 0o444, 0o444),
+        ("suid", 0o4711, 0o711),
+    ];
+    for permissions in [false, true] {
+        let files = cases.map(|(name, ..)| (name, name));
+        let f = Fixture::pair(&files, &[("run", "old one")]);
+        for (name, before, _) in cases {
+            fs::set_permissions(f.root("src").join(name), fs::Permissions::from_mode(before))
+                .unwrap();
+        }
+        let options = PlanOptions {
+            permissions,
+            ..PlanOptions::default()
+        };
+        let roles = [Role::Source, Role::Backup];
+        let plan = f
+            .plans()
+            .create(&f.compare(&["src", "bak"]), &roles, options)
+            .unwrap();
+        assert_eq!(f.info(plan).permissions, permissions);
+        let usual = mode(f.root("bak").join("run"));
+        let summary = f.apply(plan).unwrap();
+        assert_eq!((summary.done, summary.without_permissions), (4, 0));
+        for (name, _, after) in cases {
+            let expected = if permissions { after } else { usual };
+            assert_eq!(mode(f.root("bak").join(name)), expected, "{name}");
+        }
+    }
+}

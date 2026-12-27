@@ -61,20 +61,33 @@ pub(crate) struct Dir {
 impl Dir {
     /// Opens the directory `rel`; with `create`, missing directories are created.
     pub(crate) fn open(root: &Path, rel: &Path, create: bool) -> io::Result<Self> {
+        Self::open_with(root, rel, create.then_some(&mut Vec::new()))
+    }
+
+    /// Opens the directory `rel`. With `created`, missing directories are created, and which
+    /// components of `rel` these were is added to it, even if a later step fails.
+    pub(crate) fn open_with(
+        root: &Path,
+        rel: &Path,
+        mut created: Option<&mut Vec<usize>>,
+    ) -> io::Result<Self> {
         let mut fd = openat(CWD, root, DIR, Mode::empty())?;
-        for component in rel.components() {
+        for (index, component) in rel.components().enumerate() {
             let name = normal(component)?;
             let next = openat(&fd, name, DIR | OFlags::NOFOLLOW, Mode::empty());
-            fd = match next {
-                Err(Errno::NOENT) if create => {
+            fd = match (next, created.as_deref_mut()) {
+                (Err(Errno::NOENT), Some(created)) => {
                     match mkdirat(&fd, name, Mode::from_raw_mode(0o777)) {
-                        Ok(()) => sync(&fd)?,
+                        Ok(()) => {
+                            created.push(index);
+                            sync(&fd)?;
+                        }
                         Err(Errno::EXIST) => {}
                         Err(e) => return Err(e.into()),
                     }
                     openat(&fd, name, DIR | OFlags::NOFOLLOW, Mode::empty())?
                 }
-                next => next?,
+                (next, _) => next?,
             };
         }
         Ok(Self { fd })

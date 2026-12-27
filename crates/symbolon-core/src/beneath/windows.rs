@@ -80,22 +80,34 @@ pub(crate) struct Dir {
 impl Dir {
     /// Opens the directory `rel`; with `create`, missing directories are created.
     pub(crate) fn open(root: &Path, rel: &Path, create: bool) -> io::Result<Self> {
+        Self::open_with(root, rel, create.then_some(&mut Vec::new()))
+    }
+
+    /// Opens the directory `rel`. With `created`, missing directories are created, and which
+    /// components of `rel` these were is added to it, even if a later step fails.
+    pub(crate) fn open_with(
+        root: &Path,
+        rel: &Path,
+        mut created: Option<&mut Vec<usize>>,
+    ) -> io::Result<Self> {
         let mut path = root.to_path_buf();
         // The root itself may be reached through a link, as when scanning.
         if !std::fs::metadata(&path)?.is_dir() {
             return Err(io::ErrorKind::NotADirectory.into());
         }
         let mut held = Vec::new();
-        for component in rel.components() {
+        for (index, component) in rel.components().enumerate() {
             path.push(normal(component)?);
-            let handle = match hold(&path) {
-                Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
+            let handle = match (hold(&path), created.as_deref_mut()) {
+                (Err(e), Some(created)) if e.kind() == io::ErrorKind::NotFound => {
                     match std::fs::create_dir(&path) {
-                        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
-                        _ => hold(&path)?,
+                        Ok(()) => created.push(index),
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(e) => return Err(e),
                     }
+                    hold(&path)?
                 }
-                handle => handle?,
+                (handle, _) => handle?,
             };
             held.push(handle);
         }

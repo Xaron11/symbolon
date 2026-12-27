@@ -613,6 +613,7 @@ mod create {
                 new_files,
                 changed,
                 extra,
+                permissions: false,
             };
             let plan = f
                 .create_with(

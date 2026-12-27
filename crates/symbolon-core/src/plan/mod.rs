@@ -391,6 +391,8 @@ pub struct PlanInfo {
     pub finished_at: Option<SystemTime>,
     /// Hash algorithm of its digests.
     pub hash_algo: HashAlgo,
+    /// Whether copies get the permissions of the source file.
+    pub permissions: bool,
     /// The sides, in the order of the comparison it was made from.
     pub sides: Vec<PlanSide>,
     /// Totals per backup and kind; kinds without actions are left out.
@@ -510,10 +512,11 @@ impl Plans {
     /// [`PlanError::NotFound`], a database error, or [`CatalogError::Corrupt`] for unreadable
     /// rows.
     pub fn get(&self, id: PlanId) -> Result<PlanInfo, PlanError> {
-        let (created_at, status, run_id, finished_at, hash_algo) = self
+        let (created_at, status, run_id, finished_at, hash_algo, permissions) = self
             .conn
             .prepare_cached(
-                "SELECT created_at, status, run_id, finished_at, hash_algo FROM plans WHERE id = ?1",
+                "SELECT created_at, status, run_id, finished_at, hash_algo, permissions
+                 FROM plans WHERE id = ?1",
             )?
             .query_row([id.0], |row| {
                 Ok((
@@ -522,6 +525,7 @@ impl Plans {
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, Option<i64>>(3)?,
                     row.get::<_, String>(4)?,
+                    row.get(5)?,
                 ))
             })
             .optional()?
@@ -533,6 +537,7 @@ impl Plans {
             run_id,
             finished_at: finished_at.map(ms_to_system_time),
             hash_algo: parse_algo(id, &hash_algo)?,
+            permissions,
             sides: self.sides(id)?,
             totals: self.totals(id)?,
         })

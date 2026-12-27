@@ -1,5 +1,6 @@
 //! Applying a plan's actions, one thread for each backup.
 
+use std::cell::Cell;
 use std::io;
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,6 +29,7 @@ pub(super) struct Run {
     pub(super) plan: PlanId,
     pub(super) id: String,
     pub(super) algo: HashAlgo,
+    pub(super) permissions: bool,
     pub(super) sources: Vec<Place>,
     pub(super) options: ExecOptions,
     pub(super) control: Arc<Control>,
@@ -73,7 +75,7 @@ impl Run {
         let results: Vec<_> = std::thread::scope(|scope| {
             let threads: Vec<_> = backups
                 .iter()
-                .map(|place| scope.spawn(move || Side { run: self, place }.work()))
+                .map(|place| scope.spawn(move || Side::new(self, place).work()))
                 .collect();
             threads
                 .into_iter()
@@ -87,6 +89,7 @@ impl Run {
             total.skipped += side.skipped;
             total.failed += side.failed;
             total.bytes += side.bytes;
+            total.without_permissions += side.without_permissions;
             total.cancelled |= side.cancelled;
             total.stopped.extend(side.stopped);
         }
@@ -124,6 +127,18 @@ impl Run {
 pub(super) struct Side<'a> {
     pub(super) run: &'a Run,
     pub(super) place: &'a Place,
+    /// Files copied without their permissions.
+    pub(super) without_permissions: Cell<u64>,
+}
+
+impl<'a> Side<'a> {
+    const fn new(run: &'a Run, place: &'a Place) -> Self {
+        Self {
+            run,
+            place,
+            without_permissions: Cell::new(0),
+        }
+    }
 }
 
 impl Side<'_> {
@@ -144,6 +159,7 @@ impl Side<'_> {
             Mode::Apply => self.apply(&plans, &mut journal, &mut summary)?,
             Mode::Undo => self.undo(&plans, &mut journal, &mut summary)?,
         }
+        summary.without_permissions = self.without_permissions.get();
         Ok(summary)
     }
 
@@ -183,7 +199,7 @@ impl Side<'_> {
         loop {
             let actions = plans.undoable(self.run.plan, self.place.side, before, BATCH)?;
             let Some((last, _)) = actions.last() else {
-                return Ok(());
+                return self.remove_folders(journal, summary);
             };
             before = *last;
             for (_, action) in &actions {
@@ -192,6 +208,32 @@ impl Side<'_> {
                 }
             }
         }
+    }
+
+    /// Removes the folders that the plan created, except those that are in use by now.
+    fn remove_folders(
+        &self,
+        journal: &mut Journal,
+        summary: &mut ExecSummary,
+    ) -> Result<(), ExecError> {
+        let (plan, side) = (self.run.plan, self.place.side);
+        let location = &self.place.location;
+        for folder in journal.folders(plan, side, location.path_encoding)? {
+            if self.is_cancelled() {
+                summary.cancelled = true;
+                return Ok(());
+            }
+            if let Some(reason) = self.place.gone(&self.run.catalog) {
+                self.stop_side(reason, summary);
+                return Ok(());
+            }
+            if let Err(Stop::Crashed) = self.checkpoint(Checkpoint::RemovingFolder) {
+                return Err(ExecError::Panicked);
+            }
+            let removed = self.remove_folder(&folder);
+            journal.folder_settled(plan, side, location.id, &folder, removed)?;
+        }
+        Ok(())
     }
 
     /// Deals with one action; breaks if the ones after it must wait for another run.
@@ -281,13 +323,17 @@ impl Side<'_> {
     }
 
     fn give_up(&self, reason: String, summary: &mut ExecSummary) -> ControlFlow<()> {
+        self.stop_side(reason, summary);
+        ControlFlow::Break(())
+    }
+
+    fn stop_side(&self, reason: String, summary: &mut ExecSummary) {
         let stopped = StoppedSide {
             label: self.place.location.label.clone(),
             reason,
         };
         self.run.emit(ExecEvent::SideStopped(stopped.clone()));
         summary.stopped.push(stopped);
-        ControlFlow::Break(())
     }
 
     pub(super) fn source_of(&self, action: &Action) -> Option<&Place> {

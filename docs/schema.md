@@ -1,6 +1,6 @@
 # Catalog schema
 
-The catalog is one SQLite database. Its schema is a public contract: the CLI, the app, `.symbolon` exports and third-party tools read it. This page describes the current version (**v5**) and the rules for changing it. The DDL lives in `crates/symbolon-core/src/catalog/schema.rs`.
+The catalog is one SQLite database. Its schema is a public contract: the CLI, the app, `.symbolon` exports and third-party tools read it. This page describes the current version (**v6**) and the rules for changing it. The DDL lives in `crates/symbolon-core/src/catalog/schema.rs`.
 
 ## Versioning policy
 
@@ -83,7 +83,7 @@ Per-entry problems found during a scan (permission denied, vanished, changed whi
 
 ### `plans` (v5)
 
-One row per plan ([ADR-0028](adr/0028-safe-writes.md)): `created_at`, `status`, `run_id`, `finished_at` and `hash_algo`, the algorithm of the plan's digests. `status` is `draft`, `applying`, `applied`, `undoing`, `undone` or `discarded`; only a `draft` can be edited. `run_id` names the plan's folder in the quarantine of each backup and is NULL until the plan is applied. A discarded plan has no actions. Exports contain no plans.
+One row per plan ([ADR-0028](adr/0028-safe-writes.md)): `created_at`, `status`, `run_id`, `finished_at` and `hash_algo`, the algorithm of the plan's digests. `status` is `draft`, `applying`, `applied`, `undoing`, `undone` or `discarded`; only a `draft` can be edited. `run_id` names the plan's folder in the quarantine of each backup and is NULL until the plan is applied. A discarded plan has no actions. `permissions` (v6) is 1 if copies get the permissions of the source file. Exports contain no plans.
 
 ### `plan_sides` (v5)
 
@@ -108,6 +108,10 @@ One row per change, in the order of `seq`. These rows are also the journal: each
 | `detail`                                                             | Why the action was skipped or failed.                                                                                   |
 
 Paths are relative to the location's root, not to the side's `subpath_raw`. Indexes: `(plan_id, status)`, `(dst_path_raw)`.
+
+### `plan_folders` (v6)
+
+Folders that applying a plan created in a backup: `plan_id`, `side_index` and `path_raw`, relative to the location's root; together they are the primary key. Undoing the plan removes the empty ones and deletes every row it dealt with.
 
 ## `.symbolon` export files
 

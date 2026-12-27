@@ -8,7 +8,7 @@ use symbolon_core::exec::{
     Checkpoint, ExecError, ExecOptions, ExecSummary, Executor, Fault, empty_quarantine,
     quarantine_runs, restore_run,
 };
-use symbolon_core::plan::{PlanId, PlanStatus};
+use symbolon_core::plan::{PlanId, PlanOptions, PlanStatus, Role};
 
 use super::faults::{BACKUP, SOURCE, crash, crash_at, crash_when, quarantined};
 use super::{Fixture, NoMounts, tree};
@@ -268,4 +268,114 @@ fn a_manifest_continues_after_a_line_cut_off_by_a_crash() {
     let run = Executor::start(&f.catalog, plan, options).unwrap();
     assert_eq!(run.wait().unwrap().done, 2);
     assert_eq!(quarantine_runs(&f.root("bak")).unwrap()[0].files, 2);
+}
+
+/// The folders of the backup, without Symbolon's own.
+fn folders(f: &Fixture) -> Vec<String> {
+    fn collect(dir: &std::path::Path, prefix: &str, found: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = format!("{prefix}{}", entry.file_name().into_string().unwrap());
+            if entry.file_type().unwrap().is_dir() && path != ".symbolon" {
+                collect(&entry.path(), &format!("{path}/"), found);
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    collect(&f.root("bak"), "", &mut found);
+    found.sort();
+    found
+}
+
+/// The source has a file in new folders, an empty folder, and a file in a folder both have.
+fn with_new_folders() -> (Fixture, PlanId) {
+    let f = Fixture::new();
+    fs::create_dir_all(f.root("src").join("empty/inner")).unwrap();
+    f.location("src", &[("a/b/new", "1"), ("a/two", "2"), ("both/x", "3")]);
+    fs::create_dir_all(f.root("bak").join("both")).unwrap();
+    f.location("bak", &[("own/file", "4")]);
+    let plan = f.plans();
+    let plan = plan
+        .create(
+            &f.compare(&["src", "bak"]),
+            &[Role::Source, Role::Backup],
+            PlanOptions::default(),
+        )
+        .unwrap();
+    (f, plan)
+}
+
+#[test]
+fn undo_removes_the_folders_that_the_plan_created() {
+    let (f, plan) = with_new_folders();
+    let before = folders(&f);
+    assert_eq!(before, ["both", "own"]);
+    f.apply(plan).unwrap();
+    let all = ["a", "a/b", "both", "empty", "empty/inner", "own"];
+    assert_eq!(folders(&f), all);
+    f.undo(plan).unwrap();
+    assert_eq!(folders(&f), before);
+    assert_eq!(f.info(plan).status, PlanStatus::Undone);
+
+    // The catalog no longer lists them either, so they are planned again without a scan.
+    let again = f.plan();
+    f.apply(again).unwrap();
+    assert_eq!(folders(&f), all);
+}
+
+#[test]
+fn undo_keeps_folders_that_are_in_use_or_were_there() {
+    let (f, plan) = with_new_folders();
+    // Created by someone else after the scan.
+    fs::create_dir(f.root("bak").join("empty")).unwrap();
+    f.apply(plan).unwrap();
+    f.write("bak", "a/mine", "mine", 3_000);
+    f.undo(plan).unwrap();
+    assert_eq!(folders(&f), ["a", "both", "empty", "own"]);
+    assert_eq!(
+        f.files("bak"),
+        tree(&[("a/mine", "mine"), ("own/file", "4")])
+    );
+    assert_eq!(f.info(plan).status, PlanStatus::Undone);
+}
+
+#[test]
+fn an_undo_that_died_among_the_folders_continues() {
+    // a, a/b, empty and empty/inner.
+    for at in 0..4 {
+        let (f, plan) = with_new_folders();
+        f.apply(plan).unwrap();
+        let left = std::sync::atomic::AtomicUsize::new(at);
+        let options = ExecOptions::default().checkpoint(move |_, step| {
+            use std::sync::atomic::Ordering::Relaxed;
+            if step == Checkpoint::RemovingFolder && left.fetch_sub(1, Relaxed) == 0 {
+                return Err(Fault::Crash);
+            }
+            Ok(())
+        });
+        let run = Executor::undo(&f.catalog, plan, options).unwrap();
+        assert!(run.wait().is_err(), "folder {at}");
+        assert_eq!(Executor::unfinished(&f.catalog).unwrap(), [plan]);
+        f.undo(plan).unwrap();
+        assert_eq!(folders(&f), ["both", "own"], "folder {at}");
+        assert_eq!(f.info(plan).status, PlanStatus::Undone);
+    }
+}
+
+#[test]
+fn a_folder_created_for_a_copy_that_failed_is_removed_too() {
+    let f = Fixture::pair(&[("d/a", "1")], &[("k", "k")]);
+    let plan = f.plan();
+    let options = super::confirmed().checkpoint(|_, step| match step {
+        Checkpoint::TempWritten => Err(Fault::Error(std::io::ErrorKind::StorageFull.into())),
+        _ => Ok(()),
+    });
+    Executor::start(&f.catalog, plan, options)
+        .unwrap()
+        .wait()
+        .unwrap();
+    assert_eq!(folders(&f), ["d"]);
+    f.undo(plan).unwrap();
+    assert_eq!(folders(&f), Vec::<String>::new());
 }

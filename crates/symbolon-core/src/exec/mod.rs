@@ -121,6 +121,9 @@ pub enum Checkpoint {
     Publishing,
     /// It has its name, which is not recorded yet.
     Published,
+    /// A folder that the plan created is about to be removed if it is empty. The label is that of
+    /// the backup.
+    RemovingFolder,
     /// Every action was handled, but the plan is not marked as finished. The label is empty.
     Finishing,
 }
@@ -195,6 +198,9 @@ pub struct ExecSummary {
     pub failed: u64,
     /// Bytes of the files copied.
     pub bytes: u64,
+    /// Files copied without the permissions that the plan asks for, because the backup cannot
+    /// store them.
+    pub without_permissions: u64,
     /// Whether it was cancelled.
     pub cancelled: bool,
     /// Backups that were given up on.
@@ -343,6 +349,7 @@ fn launch(
         id,
         plan,
         algo: info.hash_algo,
+        permissions: info.permissions,
         sources,
         options,
         control: Arc::clone(&control),
