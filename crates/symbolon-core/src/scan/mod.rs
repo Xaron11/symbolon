@@ -61,12 +61,14 @@ pub enum ScanError {
     /// The scan thread panicked.
     #[error("the scan thread panicked")]
     Panicked,
-    /// Another scan of the location is running, in this process or another one.
-    #[error("location {label:?} is already being scanned")]
+    /// Another scan of the location is running, or a plan is being applied to it, in this process
+    /// or another one.
+    #[error("location {label:?} is already being scanned or written to")]
     AlreadyScanning {
         /// The location's label.
         label: String,
-        /// When the running scan started, if it has recorded itself yet.
+        /// When the running scan started; `None` if it has not recorded itself yet or a plan is
+        /// being applied.
         since: Option<SystemTime>,
     },
     /// The location's lock file could not be created or locked.
@@ -454,7 +456,7 @@ impl Scanner {
         source: Arc<dyn Source>,
         options: ScanOptions,
     ) -> Result<ScanHandle, ScanError> {
-        let lock = lock::ScanLock::acquire(catalog, &location)?;
+        let lock = lock::LocationLock::acquire(catalog, &location)?;
         let catalog = catalog.clone();
         let (sender, events) = crossbeam_channel::bounded(EVENT_BUFFER);
         let control = Arc::new(Control::default());

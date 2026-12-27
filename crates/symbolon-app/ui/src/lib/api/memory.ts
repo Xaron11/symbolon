@@ -170,7 +170,10 @@ export function createMemoryBackend(seed: MemorySeed = {}): MemoryBackend {
 					record('scans.start', label);
 					location(label);
 					if (scanListeners.has(label)) {
-						throw new ApiError('AlreadyScanning', `location "${label}" is already being scanned`);
+						throw new ApiError(
+							'AlreadyScanning',
+							`location "${label}" is already being scanned or written to`
+						);
 					}
 					scanListeners.set(label, [onUpdate]);
 				}),

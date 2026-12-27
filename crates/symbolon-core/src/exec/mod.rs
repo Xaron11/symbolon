@@ -1,20 +1,71 @@
 //! Applying plans to local and mounted locations (ADR-0028).
+//!
+//! [`Executor::start`] applies the ticked actions of a [plan](crate::plan) on background threads,
+//! one for each backup, and returns an [`ExecHandle`] that streams [`ExecEvent`]s and can cancel.
+//! Files are copied under a temporary name, read back and compared before they get their own
+//! name, and nothing is ever replaced. The plan's actions record each step before it is taken.
 
+mod apply;
+mod copy;
 mod marker;
 
+use std::fmt;
 use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread::JoinHandle;
 
-use crate::catalog::CatalogError;
+use crossbeam_channel::Receiver;
+
+use crate::catalog::{Catalog, CatalogError, Location, Whereabouts};
+use crate::plan::journal::{Journal, Pending};
+use crate::plan::{ActionStatus, PlanError, PlanId, PlanInfo, PlanStatus, Plans};
+use crate::scan::Control;
+use crate::scan::lock::LocationLock;
 
 pub(crate) use self::marker::read_marker;
 
-/// Errors from applying plans.
+const EVENT_BUFFER: usize = 1024;
+
+/// Errors from applying plans. Problems with single files are [`ExecEvent::Action`]s instead.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ExecError {
-    /// The catalog cannot be read or written.
+    /// The catalog cannot be read or written, or a location of the plan was removed from it.
     #[error(transparent)]
     Catalog(#[from] CatalogError),
+    /// The plan cannot be read, or its progress cannot be recorded.
+    #[error(transparent)]
+    Plan(#[from] PlanError),
+    /// Nothing identifies the backup yet: it has no device fingerprint and was never written to.
+    /// Ask whether `root` is the right folder, then pass [`ExecOptions::confirmed`].
+    #[error("confirm that {} is really the location {label:?}: nothing on it says so", root.display())]
+    NeedsConfirmation {
+        /// The backup's label.
+        label: String,
+        /// Its folder.
+        root: PathBuf,
+    },
+    /// A location is not at its recorded place.
+    #[error("location {label:?} is not at its recorded place")]
+    NotHere {
+        /// The location's label.
+        label: String,
+        /// What was found instead.
+        whereabouts: Whereabouts,
+    },
+    /// The backup is being scanned or written to, in this process or another one.
+    #[error("location {label:?} is already being scanned or written to")]
+    Busy {
+        /// The backup's label.
+        label: String,
+    },
+    /// The plan has no ticked actions left.
+    #[error("the plan has nothing left to apply")]
+    NothingToDo,
+    /// The plan was discarded or undone.
+    #[error("plan {0} can no longer be applied")]
+    NotDraft(PlanId),
     /// A filesystem error.
     #[error("{context}: {source}")]
     Io {
@@ -23,4 +74,343 @@ pub enum ExecError {
         /// The underlying error.
         source: io::Error,
     },
+    /// A thread died; the plan can be continued.
+    #[error("applying the plan stopped unexpectedly")]
+    Panicked,
+}
+
+/// A step of an action, for tests that interfere with it.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Checkpoint {
+    /// The action is recorded as started.
+    Started,
+    /// The temporary file is written, but not flushed.
+    TempWritten,
+    /// It was read back and is right.
+    TempVerified,
+    /// That is recorded.
+    Copied,
+    /// The new file is about to get its name.
+    Publishing,
+    /// It has its name, which is not recorded yet.
+    Published,
+}
+
+/// What a test makes happen at a [`Checkpoint`].
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum Fault {
+    /// The step fails.
+    Error(io::Error),
+    /// The program dies: nothing is cleaned up or recorded.
+    Crash,
+}
+
+type CheckpointFn = dyn Fn(&str, Checkpoint) -> Result<(), Fault> + Send + Sync;
+
+/// Options for [`Executor::start`].
+#[derive(Clone, Default)]
+pub struct ExecOptions {
+    confirmed: Vec<String>,
+    checkpoint: Option<Arc<CheckpointFn>>,
+}
+
+impl fmt::Debug for ExecOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExecOptions")
+            .field("confirmed", &self.confirmed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ExecOptions {
+    /// The user confirmed that the backup `label` is at the right folder; see
+    /// [`ExecError::NeedsConfirmation`].
+    #[must_use]
+    pub fn confirmed(mut self, label: impl Into<String>) -> Self {
+        self.confirmed.push(label.into());
+        self
+    }
+
+    /// Calls `checkpoint` with the backup's label at each step.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn checkpoint(
+        mut self,
+        checkpoint: impl Fn(&str, Checkpoint) -> Result<(), Fault> + Send + Sync + 'static,
+    ) -> Self {
+        self.checkpoint = Some(Arc::new(checkpoint));
+        self
+    }
+}
+
+/// A backup that was given up on; its remaining actions stay planned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StoppedSide {
+    /// The backup's label.
+    pub label: String,
+    /// Why, for example that its disk is full.
+    pub reason: String,
+}
+
+/// What a run did.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct ExecSummary {
+    /// Actions finished.
+    pub done: u64,
+    /// Actions left alone because a file was not as the plan recorded it.
+    pub skipped: u64,
+    /// Actions that failed.
+    pub failed: u64,
+    /// Bytes of the files copied.
+    pub bytes: u64,
+    /// Whether it was cancelled.
+    pub cancelled: bool,
+    /// Backups that were given up on.
+    pub stopped: Vec<StoppedSide>,
+}
+
+/// Something that happened while applying a plan. Delivery is best-effort except for
+/// [`ExecEvent::Started`] and [`ExecEvent::Finished`]; the plan's actions hold every result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ExecEvent {
+    /// The first event: what is to be done.
+    Started {
+        /// Actions.
+        actions: u64,
+        /// Bytes to copy.
+        bytes: u64,
+    },
+    /// Periodic progress.
+    Progress {
+        /// Actions handled so far.
+        actions: u64,
+        /// Bytes copied so far.
+        bytes: u64,
+    },
+    /// An action was handled.
+    Action {
+        /// Its [`Action::id`](crate::plan::Action::id).
+        id: i64,
+        /// How it ended.
+        status: ActionStatus,
+        /// Why it was skipped or failed.
+        detail: Option<String>,
+    },
+    /// A backup was given up on.
+    SideStopped(StoppedSide),
+    /// The run ended; always the last event unless it failed with an error.
+    Finished(ExecSummary),
+}
+
+/// Applies plans. See the module documentation.
+#[derive(Debug, Clone, Copy)]
+pub struct Executor;
+
+impl Executor {
+    /// Applies the ticked actions of `plan`, or continues a run that stopped early.
+    ///
+    /// Every location is checked before anything is written. A backup written to for the first
+    /// time gets an ID file, by which it is recognized later.
+    ///
+    /// # Errors
+    ///
+    /// [`ExecError::NothingToDo`] or [`ExecError::NotDraft`] for a plan that cannot be applied,
+    /// [`ExecError::NotHere`], [`ExecError::NeedsConfirmation`] or [`ExecError::Busy`] for a
+    /// location that is not ready, [`ExecError::Io`] if the ID file cannot be written, or a
+    /// catalog error. Errors after that are returned by [`ExecHandle::wait`].
+    pub fn start(
+        catalog: &Catalog,
+        plan: PlanId,
+        options: ExecOptions,
+    ) -> Result<ExecHandle, ExecError> {
+        let journal = Journal::open(catalog)?;
+        let plans = Plans::open(catalog)?;
+        let (info, pending) = applicable(&plans, &journal, plan)?;
+
+        let mut backups = Vec::new();
+        let mut locks = Vec::new();
+        for side in &pending {
+            let place = Place::find(catalog, &info, side.side)?;
+            let Location {
+                fingerprint,
+                marker,
+                label,
+                ..
+            } = &place.location;
+            if fingerprint.is_none() && marker.is_none() && !options.confirmed.contains(label) {
+                return Err(ExecError::NeedsConfirmation {
+                    label: label.clone(),
+                    root: place.root,
+                });
+            }
+            let lock = LocationLock::try_acquire(catalog, &place.location)
+                .map_err(|source| ExecError::Io {
+                    context: format!("cannot lock location {label:?}"),
+                    source,
+                })?
+                .ok_or_else(|| ExecError::Busy {
+                    label: label.clone(),
+                })?;
+            locks.push(lock);
+            backups.push(place);
+        }
+        let sources = journal
+            .sources(plan)?
+            .into_iter()
+            .map(|side| Place::find(catalog, &info, side))
+            .collect::<Result<Vec<_>, _>>()?;
+        // Another process may have applied the plan just before the locks were taken.
+        let (info, pending) = applicable(&plans, &journal, plan)?;
+
+        for place in &mut backups {
+            marker::ensure_marker(catalog, &place.location, &place.root)?;
+            place.location = catalog.location(&place.location.label)?;
+        }
+        let id = journal.begin(plan)?;
+
+        let (sender, events) = crossbeam_channel::bounded(EVENT_BUFFER);
+        let control = Arc::new(Control::default());
+        sender
+            .send(ExecEvent::Started {
+                actions: pending.iter().map(|side| side.actions).sum(),
+                bytes: pending.iter().map(|side| side.bytes).sum(),
+            })
+            .ok();
+        let run = apply::Run {
+            catalog: catalog.clone(),
+            id,
+            plan,
+            algo: info.hash_algo,
+            sources,
+            options,
+            control: Arc::clone(&control),
+            events: sender.clone(),
+            progress: apply::Progress::default(),
+        };
+        let thread = std::thread::Builder::new()
+            .name(format!("symbolon-apply-{plan}"))
+            .spawn(move || {
+                let result = run.all(&backups);
+                drop(locks);
+                if let Ok(summary) = &result {
+                    // Waits for room: the work is done and the backups are free.
+                    sender.send(ExecEvent::Finished(summary.clone())).ok();
+                }
+                result
+            })
+            .map_err(|source| ExecError::Io {
+                context: "cannot start a thread".to_owned(),
+                source,
+            })?;
+        Ok(ExecHandle {
+            events,
+            control,
+            thread,
+        })
+    }
+}
+
+/// The plan and what is left to do, if it can be applied.
+fn applicable(
+    plans: &Plans,
+    journal: &Journal,
+    plan: PlanId,
+) -> Result<(PlanInfo, Vec<Pending>), ExecError> {
+    let info = plans.get(plan)?;
+    match info.status {
+        PlanStatus::Draft | PlanStatus::Applying => {}
+        PlanStatus::Applied => return Err(ExecError::NothingToDo),
+        PlanStatus::Undoing | PlanStatus::Undone | PlanStatus::Discarded => {
+            return Err(ExecError::NotDraft(plan));
+        }
+    }
+    let pending = journal.pending(plan)?;
+    if pending.is_empty() {
+        return Err(ExecError::NothingToDo);
+    }
+    Ok((info, pending))
+}
+
+/// A side of the plan and where its files are.
+#[derive(Debug)]
+struct Place {
+    side: usize,
+    location: Location,
+    root: PathBuf,
+}
+
+impl Place {
+    fn find(catalog: &Catalog, info: &PlanInfo, side: usize) -> Result<Self, ExecError> {
+        let corrupt = || CatalogError::Corrupt(format!("side {side} of plan {}", info.id));
+        let planned = info.sides.get(side).ok_or_else(corrupt)?;
+        if planned.location.is_none() {
+            return Err(CatalogError::LocationNotFound(planned.label.clone()).into());
+        }
+        let location = catalog.location(&planned.label)?;
+        match catalog.locate_location(&location)? {
+            Whereabouts::Here(root) => Ok(Self {
+                side,
+                location,
+                root,
+            }),
+            whereabouts => Err(ExecError::NotHere {
+                label: location.label,
+                whereabouts,
+            }),
+        }
+    }
+
+    /// Why the files are no longer where they were found; `None` if they are.
+    fn gone(&self, catalog: &Catalog) -> Option<String> {
+        match catalog.locate_location(&self.location) {
+            Ok(Whereabouts::Here(root)) if root == self.root => None,
+            Ok(_) => Some(format!(
+                "location {:?} is no longer at {}",
+                self.location.label,
+                self.root.display()
+            )),
+            Err(error) => Some(error.to_string()),
+        }
+    }
+}
+
+/// A plan being applied.
+///
+/// A client that stops reading never slows the run down: events that do not fit in the buffer are
+/// dropped, except [`ExecEvent::Finished`], which waits for the client to read or drop the
+/// receiver.
+#[derive(Debug)]
+pub struct ExecHandle {
+    events: Receiver<ExecEvent>,
+    control: Arc<Control>,
+    thread: JoinHandle<Result<ExecSummary, ExecError>>,
+}
+
+impl ExecHandle {
+    /// Events from the run, ending with [`ExecEvent::Finished`].
+    pub fn events(&self) -> &Receiver<ExecEvent> {
+        &self.events
+    }
+
+    /// Asks the run to stop. The files being copied are cleaned up, and the remaining actions stay
+    /// planned, so [`Executor::start`] can continue.
+    pub fn cancel(&self) {
+        self.control.cancel();
+    }
+
+    /// Waits for the run to end, discarding events not yet read.
+    ///
+    /// # Errors
+    ///
+    /// The error that stopped the run; see [`ExecError`].
+    pub fn wait(self) -> Result<ExecSummary, ExecError> {
+        let Self { events, thread, .. } = self;
+        drop(events);
+        thread.join().map_err(|_| ExecError::Panicked)?
+    }
 }

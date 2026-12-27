@@ -189,6 +189,19 @@ impl RelPath {
         self.bytes.is_empty()
     }
 
+    /// The folders above this path, outermost first, without the location root.
+    #[cfg(feature = "exec")]
+    pub(crate) fn ancestors(&self) -> impl Iterator<Item = Self> {
+        self.bytes
+            .iter()
+            .enumerate()
+            .filter(|&(_, &byte)| byte == b'/')
+            .map(|(end, _)| Self {
+                encoding: self.encoding,
+                bytes: self.bytes[..end].to_vec(),
+            })
+    }
+
     /// The child `name` of this path, in this platform's native encoding.
     ///
     /// # Errors

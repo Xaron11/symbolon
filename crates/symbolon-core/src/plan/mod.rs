@@ -6,6 +6,8 @@
 //! plan from a [`Comparison`](crate::compare::Comparison), and reads, ticks and discards it.
 
 mod build;
+#[cfg(feature = "exec")]
+pub(crate) mod journal;
 
 use std::fmt;
 use std::path::PathBuf;

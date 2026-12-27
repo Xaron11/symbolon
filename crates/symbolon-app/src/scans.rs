@@ -223,7 +223,7 @@ impl ScanRegistry {
             if running.contains_key(label) {
                 return Err(ApiError::new(
                     ErrorKind::AlreadyScanning,
-                    format!("location {label:?} is already being scanned"),
+                    format!("location {label:?} is already being scanned or written to"),
                 ));
             }
             running.insert(label.to_owned(), Slot::Starting);

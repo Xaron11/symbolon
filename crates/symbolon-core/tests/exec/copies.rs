@@ -1,0 +1,312 @@
+use std::fs;
+use std::io;
+use std::time::{Duration, UNIX_EPOCH};
+
+use crossbeam_channel::bounded;
+use symbolon_core::catalog::Whereabouts;
+use symbolon_core::exec::{Checkpoint, ExecError, ExecEvent, Executor, Fault};
+use symbolon_core::plan::{ActionStatus, PlanStatus, Selection};
+use symbolon_core::scan::{ScanError, ScanOptions, Scanner};
+
+use super::{Fixture, confirmed, tree};
+
+#[test]
+fn copies_are_verified_and_recorded() {
+    let f = Fixture::pair(&[("a", "alpha"), ("d/e/b", "beta"), ("empty", "")], &[]);
+    let plan = f.plan();
+    let handle = Executor::start(&f.catalog, plan, confirmed()).unwrap();
+    let events: Vec<ExecEvent> = handle.events().iter().collect();
+    let summary = handle.wait().unwrap();
+
+    assert_eq!((summary.done, summary.skipped, summary.failed), (3, 0, 0));
+    assert_eq!(summary.bytes, 9);
+    assert!(!summary.cancelled);
+    assert_eq!(
+        events.first(),
+        Some(&ExecEvent::Started {
+            actions: 3,
+            bytes: 9
+        })
+    );
+    assert_eq!(events.last(), Some(&ExecEvent::Finished(summary)));
+    let done = |event: &&ExecEvent| matches!(event, ExecEvent::Action { status, .. } if *status == ActionStatus::Done);
+    assert_eq!(events.iter().filter(done).count(), 3);
+
+    assert_eq!(f.files("bak"), f.files("src"));
+    let modified = fs::metadata(f.root("bak").join("d/e/b"))
+        .unwrap()
+        .modified();
+    assert_eq!(modified.unwrap(), UNIX_EPOCH + Duration::from_secs(1_000));
+    let info = f.info(plan);
+    assert_eq!(info.status, PlanStatus::Applied);
+    assert!(info.finished_at.is_some() && info.run_id.is_some());
+    for action in f.actions(plan) {
+        let state = action.target.state.unwrap();
+        assert_eq!(state.digest, action.source.unwrap().state.unwrap().digest);
+        assert!(state.digest.is_some());
+    }
+
+    // The catalog knows the new files and folders without another scan, and a scan agrees.
+    let equal = |f: &Fixture| f.compare(&["src", "bak"]).summary().unwrap();
+    let before = equal(&f);
+    let next = f.plan();
+    assert_eq!(f.statuses(next), Vec::<String>::new());
+    let scan = Scanner::start(&f.catalog, "bak", ScanOptions::default()).unwrap();
+    assert_eq!(scan.wait().unwrap().counts.reused_hashes, 3);
+    assert_eq!(equal(&f), before);
+}
+
+#[test]
+fn a_source_changed_since_the_plan_is_skipped() {
+    let f = Fixture::pair(&[("a", "one"), ("b", "one"), ("c", "x"), ("d", "x")], &[]);
+    let plan = f.plan();
+    f.write("src", "a", "longer", 1_000);
+    f.write("src", "b", "one", 2_000);
+    // Only the content tells.
+    f.write("src", "c", "y", 1_000);
+    fs::remove_file(f.root("src").join("d")).unwrap();
+    let summary = f.apply(plan).unwrap();
+    assert_eq!((summary.done, summary.skipped, summary.failed), (0, 4, 0));
+    assert_eq!(f.files("bak"), tree(&[]));
+    for action in f.actions(plan) {
+        assert_eq!(action.status, ActionStatus::Skipped);
+        assert!(action.detail.unwrap().contains("source"));
+        assert_eq!(action.target.state, None);
+    }
+    assert_eq!(f.info(plan).status, PlanStatus::Applied);
+}
+
+#[test]
+fn an_existing_destination_is_never_replaced() {
+    let f = Fixture::pair(&[("a", "new"), ("b", "new"), ("c/x", "new")], &[]);
+    let plan = f.plan();
+    f.write("bak", "a", "mine", 1_000);
+    f.write("bak", "c", "a file where a folder should be", 1_000);
+    // `b` appears after the check, while the copy is being written.
+    let late = f.root("bak").join("b");
+    let options = confirmed().checkpoint(move |_, step| {
+        if step == Checkpoint::Publishing {
+            fs::write(&late, "mine too").map_err(Fault::Error)?;
+        }
+        Ok(())
+    });
+    let run = Executor::start(&f.catalog, plan, options).unwrap();
+    let summary = run.wait().unwrap();
+    assert_eq!((summary.done, summary.skipped + summary.failed), (0, 3));
+    assert_eq!(
+        f.files("bak"),
+        tree(&[
+            ("a", "mine"),
+            ("b", "mine too"),
+            ("c", "a file where a folder should be"),
+        ])
+    );
+}
+
+#[test]
+fn names_differing_only_in_case_do_not_merge() {
+    let f = Fixture::pair(&[("A", "upper"), ("a", "lower")], &[]);
+    // Not every computer's temporary folder can hold both.
+    if f.files("src").len() < 2 {
+        return;
+    }
+    let plan = f.plan();
+    // What a filesystem that ignores case shows once the first of them is there.
+    f.write("bak", "a", "upper", 1_000);
+    let summary = f.apply(plan).unwrap();
+    assert_eq!((summary.done, summary.skipped), (1, 1));
+    assert_eq!(f.files("bak"), tree(&[("A", "upper"), ("a", "upper")]));
+}
+
+#[test]
+fn a_full_disk_stops_only_that_backup() {
+    let f = Fixture::pair(&[("a", "1"), ("b", "2")], &[]);
+    f.location("bak2", &[]);
+    let plan = f.plan_to(&["src", "bak", "bak2"]);
+    let options = confirmed().checkpoint(|label, step| {
+        if label == "bak" && step == Checkpoint::TempWritten {
+            return Err(Fault::Error(io::ErrorKind::StorageFull.into()));
+        }
+        Ok(())
+    });
+    let run = Executor::start(&f.catalog, plan, options).unwrap();
+    let summary = run.wait().unwrap();
+    assert_eq!((summary.done, summary.failed), (2, 0));
+    let stopped: Vec<_> = summary.stopped.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(stopped, ["bak"]);
+    assert_eq!(f.files("bak"), tree(&[]));
+    assert_eq!(f.files("bak2"), f.files("src"));
+    assert_eq!(f.info(plan).status, PlanStatus::Applying);
+
+    // With space again, the rest is copied.
+    let summary = f.apply(plan).unwrap();
+    assert_eq!((summary.done, summary.stopped.len()), (2, 0));
+    assert_eq!(f.files("bak"), f.files("src"));
+    assert_eq!(f.info(plan).status, PlanStatus::Applied);
+}
+
+#[test]
+fn an_error_with_one_file_does_not_stop_the_others() {
+    let f = Fixture::pair(&[("a", "1"), ("b", "2")], &[]);
+    let plan = f.plan();
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let options = confirmed().checkpoint(move |_, step| {
+        if step == Checkpoint::TempVerified
+            && !failed.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(Fault::Error(io::Error::other("bad sector")));
+        }
+        Ok(())
+    });
+    let run = Executor::start(&f.catalog, plan, options).unwrap();
+    let summary = run.wait().unwrap();
+    assert_eq!((summary.done, summary.failed), (1, 1));
+    assert_eq!(f.files("bak"), tree(&[("b", "2")]));
+    let detail = f.actions(plan).remove(0).detail.unwrap();
+    assert!(detail.contains("bad sector"), "{detail}");
+}
+
+#[test]
+fn a_damaged_copy_is_not_kept() {
+    let f = Fixture::pair(&[("a", "good")], &[]);
+    let plan = f.plan();
+    let root = f.root("bak");
+    let options = confirmed().checkpoint(move |_, step| {
+        if step == Checkpoint::TempWritten {
+            for entry in fs::read_dir(&root).map_err(Fault::Error)? {
+                let path = entry.map_err(Fault::Error)?.path();
+                if path.is_file() {
+                    fs::write(path, "evil").map_err(Fault::Error)?;
+                }
+            }
+        }
+        Ok(())
+    });
+    let run = Executor::start(&f.catalog, plan, options).unwrap();
+    assert_eq!(run.wait().unwrap().failed, 1);
+    assert_eq!(f.files("bak"), tree(&[]));
+    let detail = f.actions(plan).remove(0).detail.unwrap();
+    assert!(detail.contains("read back"), "{detail}");
+}
+
+#[test]
+fn a_backup_that_disappears_is_stopped() {
+    let f = Fixture::pair(&[("a", "1"), ("b", "2")], &[]);
+    let plan = f.plan();
+    let (root, away) = (f.root("bak"), f.root("away"));
+    let options = confirmed().checkpoint(move |_, step| {
+        if step == Checkpoint::Started {
+            fs::rename(&root, &away).map_err(Fault::Error)?;
+            fs::create_dir(&root).map_err(Fault::Error)?;
+            return Err(Fault::Error(io::Error::other("unplugged")));
+        }
+        Ok(())
+    });
+    let run = Executor::start(&f.catalog, plan, options).unwrap();
+    let summary = run.wait().unwrap();
+    assert_eq!((summary.done, summary.stopped.len()), (0, 1));
+    assert_eq!(
+        f.files("bak"),
+        tree(&[]),
+        "nothing goes to the empty folder"
+    );
+    assert!(matches!(
+        f.apply(plan),
+        Err(ExecError::NotHere { label, whereabouts: Whereabouts::WrongMarker { .. } })
+            if label == "bak"
+    ));
+}
+
+#[test]
+fn an_unconfirmed_share_is_refused() {
+    let f = Fixture::pair(&[("a", "1")], &[]);
+    let plan = f.plan();
+    let refused = Executor::start(&f.catalog, plan, super::ExecOptions::default());
+    assert!(matches!(refused, Err(ExecError::NeedsConfirmation { label, .. }) if label == "bak"));
+    assert_eq!(fs::read_dir(f.root("bak")).unwrap().count(), 0);
+    assert_eq!(f.info(plan).status, PlanStatus::Draft);
+
+    f.apply(plan).unwrap();
+    // The ID identifies it from now on.
+    f.write("src", "b", "2", 1_000);
+    f.scan("src");
+    let run = Executor::start(&f.catalog, f.plan(), super::ExecOptions::default());
+    assert_eq!(run.unwrap().wait().unwrap().done, 1);
+    assert!(!f.root("src").join(".symbolon").exists());
+}
+
+#[test]
+fn two_applies_cannot_overlap() {
+    let f = Fixture::pair(&[("a", "1")], &[]);
+    let (first, second) = (f.plan(), f.plan());
+    let (reached, wait_reached) = bounded(1);
+    let (release, wait_release) = bounded::<()>(0);
+    let options = confirmed().checkpoint(move |_, step| {
+        if step == Checkpoint::Started {
+            reached.send(()).ok();
+            wait_release.recv().ok();
+        }
+        Ok(())
+    });
+    let run = Executor::start(&f.catalog, first, options).unwrap();
+    wait_reached.recv().unwrap();
+    for plan in [first, second] {
+        let refused = Executor::start(&f.catalog, plan, confirmed());
+        assert!(matches!(refused, Err(ExecError::Busy { label }) if label == "bak"));
+    }
+    let scan = Scanner::start(&f.catalog, "bak", ScanOptions::default());
+    assert!(matches!(scan, Err(ScanError::AlreadyScanning { .. })));
+    drop(release);
+    assert_eq!(run.wait().unwrap().done, 1);
+}
+
+#[test]
+fn applying_twice_has_nothing_to_do() {
+    let f = Fixture::pair(&[("a", "1")], &[]);
+    let plan = f.plan();
+    f.apply(plan).unwrap();
+    assert!(matches!(f.apply(plan), Err(ExecError::NothingToDo)));
+    let draft = f.plan_to(&["src", "bak"]);
+    assert!(matches!(f.apply(draft), Err(ExecError::NothingToDo)));
+    f.plans().discard(draft).unwrap();
+    assert!(matches!(f.apply(draft), Err(ExecError::NotDraft(id)) if id == draft));
+}
+
+#[test]
+fn cancelling_leaves_no_partial_file() {
+    let f = Fixture::pair(&[("a", "1"), ("b", "2")], &[]);
+    let plan = f.plan();
+    let (reached, wait_reached) = bounded(1);
+    let (release, wait_release) = bounded::<()>(0);
+    let options = confirmed().checkpoint(move |_, step| {
+        if step == Checkpoint::TempWritten {
+            reached.send(()).ok();
+            wait_release.recv().ok();
+        }
+        Ok(())
+    });
+    let run = Executor::start(&f.catalog, plan, options).unwrap();
+    wait_reached.recv().unwrap();
+    run.cancel();
+    drop(release);
+    let summary = run.wait().unwrap();
+    assert!(summary.cancelled);
+    assert_eq!(summary.done, 0);
+    assert_eq!(f.files("bak"), tree(&[]));
+    assert_eq!(f.statuses(plan), ["a: planned", "b: planned"]);
+
+    assert_eq!(f.apply(plan).unwrap().done, 2);
+    assert_eq!(f.files("bak"), f.files("src"));
+}
+
+#[test]
+fn unticked_actions_are_not_applied() {
+    let f = Fixture::pair(&[("a", "1"), ("b", "2")], &[]);
+    let plan = f.plan();
+    let untick = Selection::Actions(vec![f.actions(plan).remove(0).id]);
+    f.plans().tick(plan, &untick, false).unwrap();
+    assert_eq!(f.apply(plan).unwrap().done, 1);
+    assert_eq!(f.files("bak"), tree(&[("b", "2")]));
+    assert_eq!(f.statuses(plan), ["a: planned", "b: done"]);
+    assert_eq!(f.info(plan).status, PlanStatus::Applied);
+}

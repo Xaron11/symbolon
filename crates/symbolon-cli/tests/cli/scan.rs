@@ -153,7 +153,7 @@ fn a_location_being_scanned_is_refused() {
     assert_eq!(run.code, 4);
     assert_eq!(
         run.stderr,
-        "error: location \"photos\" is already being scanned\n"
+        "error: location \"photos\" is already being scanned or written to\n"
     );
 }
 

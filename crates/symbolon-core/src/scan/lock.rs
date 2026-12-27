@@ -1,7 +1,8 @@
-//! One scan per location at a time, across threads and processes (ADR-0012).
+//! One scan or write per location at a time, across threads and processes (ADR-0012).
 
 use std::ffi::OsString;
 use std::fs::{File, TryLockError};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{OptionalExtension as _, params};
@@ -9,31 +10,36 @@ use rusqlite::{OptionalExtension as _, params};
 use super::ScanError;
 use crate::catalog::{Catalog, Location, ms_to_system_time, private};
 
-/// An exclusive OS lock on the location's lock file, held for the scan's lifetime. The OS
-/// releases it when the file is closed or the process dies, so a crashed scan never blocks
-/// the next one.
+/// An exclusive OS lock on the location's lock file, held while it is scanned or
+/// written to. The OS releases it when the file is closed or the process dies, so a crash never
+/// blocks the next one.
 #[derive(Debug)]
-pub(crate) struct ScanLock {
+pub(crate) struct LocationLock {
     _file: File,
 }
 
-impl ScanLock {
+impl LocationLock {
     pub(crate) fn acquire(catalog: &Catalog, location: &Location) -> Result<Self, ScanError> {
-        let dir = lock_dir(catalog.path());
-        private::create_dir_all(&dir).map_err(ScanError::Lock)?;
-        let path = dir.join(format!("{}.lock", location.id.get()));
-        private::create_file(&path).map_err(ScanError::Lock)?;
-        let file = File::options()
-            .write(true)
-            .open(&path)
-            .map_err(ScanError::Lock)?;
-        match file.try_lock() {
-            Ok(()) => Ok(Self { _file: file }),
-            Err(TryLockError::WouldBlock) => Err(ScanError::AlreadyScanning {
+        match Self::try_acquire(catalog, location).map_err(ScanError::Lock)? {
+            Some(lock) => Ok(lock),
+            None => Err(ScanError::AlreadyScanning {
                 label: location.label.clone(),
                 since: running_since(catalog, location)?,
             }),
-            Err(TryLockError::Error(e)) => Err(ScanError::Lock(e)),
+        }
+    }
+
+    /// `None` if someone else holds it.
+    pub(crate) fn try_acquire(catalog: &Catalog, location: &Location) -> io::Result<Option<Self>> {
+        let dir = lock_dir(catalog.path());
+        private::create_dir_all(&dir)?;
+        let path = dir.join(format!("{}.lock", location.id.get()));
+        private::create_file(&path)?;
+        let file = File::options().write(true).open(&path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self { _file: file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(e),
         }
     }
 }

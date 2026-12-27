@@ -20,7 +20,7 @@ use super::{
 use crate::hash::HashAlgo;
 use crate::pathkey::{PathEncoding, RelPath, valid_link_target};
 use crate::scan::ScanError;
-use crate::scan::lock::ScanLock;
+use crate::scan::lock::LocationLock;
 
 /// What [`Catalog::export`] wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -456,7 +456,7 @@ impl Catalog {
                 imported: file.path_encoding,
             });
         }
-        let _lock = ScanLock::acquire(self, location).map_err(|error| match error {
+        let _lock = LocationLock::acquire(self, location).map_err(|error| match error {
             ScanError::AlreadyScanning { label, .. } => TransferError::Busy(label),
             ScanError::Lock(source) => TransferError::Io {
                 context: "cannot lock the location".to_owned(),

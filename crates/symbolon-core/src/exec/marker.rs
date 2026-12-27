@@ -46,10 +46,6 @@ pub(crate) fn read_marker(root: &Path) -> io::Result<Option<String>> {
 
 /// Makes sure `root` holds an ID and the catalog knows it. An ID that is already there is kept,
 /// so several catalogs can share a drive. The caller has checked that `root` is the location.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "called when a plan is applied (#240)")
-)]
 pub(crate) fn ensure_marker(
     catalog: &Catalog,
     location: &Location,
