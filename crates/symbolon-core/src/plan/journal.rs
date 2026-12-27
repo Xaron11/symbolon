@@ -9,7 +9,7 @@ use crate::pathkey::RelPath;
 use crate::source::EntryKind;
 
 /// Ticked actions of the plan `?1` that are not finished.
-const UNFINISHED: &str = "plan_id = ?1 AND ticked = 1 AND kind IN ('copy') \
+const UNFINISHED: &str = "plan_id = ?1 AND ticked = 1 \
      AND status IN ('planned', 'started', 'copied', 'displacing', 'publishing')";
 
 /// An entry the catalog did not list yet, as of the location's last scan.
@@ -44,7 +44,9 @@ impl Journal {
     /// The backups with unfinished ticked actions.
     pub(crate) fn pending(&self, plan: PlanId) -> Result<Vec<Pending>, PlanError> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT dst_side, count(*), sum(coalesce(src_size, 0)) FROM plan_actions
+            "SELECT dst_side, count(*), 
+                 sum(CASE WHEN kind IN ('copy', 'replace') THEN src_size ELSE 0 END)
+             FROM plan_actions
              WHERE {UNFINISHED} GROUP BY dst_side ORDER BY dst_side"
         ))?;
         let rows = stmt.query_map([plan.0], |row| {
@@ -133,26 +135,58 @@ impl Journal {
         Ok(())
     }
 
-    /// The file at `path` was written: finishes the action and lists the file, with the folders
-    /// above it, in the catalog.
-    pub(crate) fn written(
+    /// Finishes the action and brings the catalog's list of the location's files up to date.
+    pub(crate) fn done(
         &mut self,
         action: i64,
         location: LocationId,
-        path: &RelPath,
-        new: &FileState,
+        effect: &Effect<'_>,
     ) -> Result<(), PlanError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        store_new(&tx, action, ActionStatus::Done, new)?;
-        for folder in path.ancestors() {
+        if let Some((_, new)) = effect.written {
+            store_new(&tx, action, ActionStatus::Done, new)?;
+        } else {
+            tx.execute(
+                "UPDATE plan_actions SET status = ?2, detail = NULL WHERE id = ?1",
+                params![action, ActionStatus::Done.name()],
+            )?;
+        }
+        if let Some(path) = effect.removed {
+            tx.execute(
+                "DELETE FROM entries WHERE location_id = ?1 AND rel_path_raw = ?2",
+                params![location.get(), path.as_bytes()],
+            )?;
+        }
+        let folders = effect
+            .written
+            .map(|(path, _)| path)
+            .into_iter()
+            .chain(effect.folder);
+        for folder in folders
+            .flat_map(RelPath::ancestors)
+            .chain(effect.folder.cloned())
+        {
             add_entry(&tx, location, &folder, EntryKind::Dir, None)?;
         }
-        add_entry(&tx, location, path, EntryKind::File, Some(new))?;
+        if let Some((path, new)) = effect.written {
+            add_entry(&tx, location, path, EntryKind::File, Some(new))?;
+        }
         tx.commit()?;
         Ok(())
     }
+}
+
+/// What a finished action changed in the backup.
+#[derive(Debug, Default)]
+pub(crate) struct Effect<'a> {
+    /// A file that is no longer at this path.
+    pub(crate) removed: Option<&'a RelPath>,
+    /// A file that is at this path now.
+    pub(crate) written: Option<(&'a RelPath, &'a FileState)>,
+    /// A folder that exists now.
+    pub(crate) folder: Option<&'a RelPath>,
 }
 
 fn store_new(

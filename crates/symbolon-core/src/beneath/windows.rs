@@ -109,6 +109,19 @@ impl Dir {
             .open(self.path.join(name))
     }
 
+    /// Opens the file `name` for adding to its end, creating it if it is missing.
+    pub(crate) fn append(&self, name: &OsStr) -> io::Result<File> {
+        let file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(self.path.join(name))?;
+        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(not_followed());
+        }
+        Ok(file)
+    }
+
     /// What `name` is, without following it; `None` if there is nothing.
     pub(crate) fn stat(&self, name: &OsStr) -> io::Result<Option<Found>> {
         let meta = match std::fs::symlink_metadata(self.path.join(name)) {

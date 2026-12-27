@@ -3,11 +3,14 @@
 //! [`Executor::start`] applies the ticked actions of a [plan](crate::plan) on background threads,
 //! one for each backup, and returns an [`ExecHandle`] that streams [`ExecEvent`]s and can cancel.
 //! Files are copied under a temporary name, read back and compared before they get their own
-//! name, and nothing is ever replaced. The plan's actions record each step before it is taken.
+//! name, and nothing is ever replaced: old versions and removed files move to
+//! `.symbolon/quarantine/` in the backup. The plan's actions record each step before it is taken.
 
+mod action;
 mod apply;
 mod copy;
 mod marker;
+mod quarantine;
 
 use std::fmt;
 use std::io;
@@ -91,6 +94,10 @@ pub enum Checkpoint {
     TempVerified,
     /// That is recorded.
     Copied,
+    /// The old file is about to be quarantined.
+    Displacing,
+    /// It is in quarantine.
+    Displaced,
     /// The new file is about to get its name.
     Publishing,
     /// It has its name, which is not recorded yet.

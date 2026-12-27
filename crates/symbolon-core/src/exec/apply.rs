@@ -1,27 +1,19 @@
 //! Applying a plan's actions, one thread for each backup.
 
-use std::ffi::{OsStr, OsString};
 use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 
-use super::copy::check_source;
-use super::{Checkpoint, ExecError, ExecEvent, ExecOptions, ExecSummary, Place, StoppedSide};
-use crate::beneath::{self, Dir};
-use crate::catalog::{Catalog, CatalogError};
+use super::{ExecError, ExecEvent, ExecOptions, ExecSummary, Place, StoppedSide};
+use crate::catalog::Catalog;
 use crate::hash::HashAlgo;
-use crate::pathkey::RelPath;
 use crate::plan::journal::Journal;
-use crate::plan::{
-    Action, ActionFilter, ActionKind, ActionStatus, FileState, PlanError, PlanId, Plans,
-};
+use crate::plan::{Action, ActionFilter, ActionStatus, PlanError, PlanId, Plans};
 use crate::query::Page;
 use crate::scan::Control;
-use crate::source::reserved::TEMP_PREFIX;
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -54,6 +46,8 @@ pub(super) enum Stop {
         source: io::Error,
     },
     Cancelled,
+    /// It could be neither finished nor taken back. Its status stays, for recovery to look at.
+    Unsettled(String),
     /// The journal could not be written, so going on would not be safe.
     Journal(PlanError),
     /// A test asked for the program to die here.
@@ -137,7 +131,6 @@ impl Side<'_> {
         let filter = ActionFilter::default()
             .side(self.place.side)
             .ticked(true)
-            .kinds([ActionKind::Copy])
             .statuses([ActionStatus::Planned]);
         let mut summary = ExecSummary::default();
         let mut page = Page::first(500);
@@ -152,7 +145,7 @@ impl Side<'_> {
                     self.give_up(reason, &mut summary);
                     return Ok(summary);
                 }
-                let (status, detail) = match self.copy(&mut journal, action) {
+                let (status, detail) = match self.perform(&mut journal, action) {
                     Ok(bytes) => {
                         summary.done += 1;
                         summary.bytes += bytes;
@@ -163,6 +156,10 @@ impl Side<'_> {
                     Err(Stop::Cancelled) => {
                         journal.unchanged(action.id, ActionStatus::Planned, None)?;
                         summary.cancelled = true;
+                        return Ok(summary);
+                    }
+                    Err(Stop::Unsettled(reason)) => {
+                        self.give_up(reason, &mut summary);
                         return Ok(summary);
                     }
                     Err(stop) => {
@@ -180,7 +177,10 @@ impl Side<'_> {
                                 summary.skipped += 1;
                                 (ActionStatus::Skipped, detail)
                             }
-                            Stop::Cancelled | Stop::Journal(_) | Stop::Crashed => continue,
+                            Stop::Cancelled
+                            | Stop::Unsettled(_)
+                            | Stop::Journal(_)
+                            | Stop::Crashed => continue,
                         };
                         journal.unchanged(action.id, status, Some(&detail))?;
                         (status, Some(detail))
@@ -210,7 +210,7 @@ impl Side<'_> {
         summary.stopped.push(stopped);
     }
 
-    fn source_of(&self, action: &Action) -> Option<&Place> {
+    pub(super) fn source_of(&self, action: &Action) -> Option<&Place> {
         let side = action.source.as_ref()?.side;
         self.run.sources.iter().find(|place| place.side == side)
     }
@@ -237,119 +237,4 @@ impl Side<'_> {
         }
         self.gone(action)
     }
-
-    /// Copies one file and returns its size.
-    fn copy(&self, journal: &mut Journal, action: &Action) -> Result<u64, Stop> {
-        let corrupt = || {
-            PlanError::from(CatalogError::Corrupt(format!(
-                "source of plan action {}",
-                action.id
-            )))
-        };
-        let source = action.source.as_ref().ok_or_else(corrupt)?;
-        let expected = source.state.as_ref().ok_or_else(corrupt)?;
-        let from = self.source_of(action).ok_or_else(corrupt)?;
-        let file =
-            beneath::open(&from.root, &native(&source.path)?).map_err(|source| {
-                match source.kind() {
-                    io::ErrorKind::NotFound
-                    | io::ErrorKind::NotADirectory
-                    | io::ErrorKind::InvalidInput => {
-                        Stop::Skipped("the source file is no longer there".into())
-                    }
-                    _ => Stop::Failed {
-                        context: "cannot open the source file",
-                        source,
-                    },
-                }
-            })?;
-        check_source(&file, expected)?;
-
-        let target = native(&action.target.path)?;
-        let folder = target.parent().unwrap_or(Path::new(""));
-        let name = target.file_name().unwrap_or_default();
-        self.check_vacant(folder, name)?;
-
-        let temp = format!("{TEMP_PREFIX}{}-{}", self.run.id, action.id);
-        journal.started(action.id, &temp)?;
-        self.checkpoint(Checkpoint::Started)?;
-        let dir = Dir::open(&self.place.root, folder, true).map_err(|source| Stop::Failed {
-            context: "cannot open the folder in the backup",
-            source,
-        })?;
-        let temp = OsString::from(temp);
-        let result = self
-            .copy_verified(&file, expected, &dir, &temp)
-            .and_then(|new| self.publish(journal, action, &dir, &temp, name, new));
-        let new = match result {
-            Ok(new) => new,
-            Err(Stop::Crashed) => return Err(Stop::Crashed),
-            Err(stop) => {
-                // If this fails, the name starts with Symbolon's prefix, so scans leave it out.
-                dir.remove_file(&temp).ok();
-                return Err(stop);
-            }
-        };
-        journal.written(action.id, self.place.location.id, &action.target.path, &new)?;
-        Ok(new.size)
-    }
-
-    fn check_vacant(&self, folder: &Path, name: &OsStr) -> Result<(), Stop> {
-        let found = match Dir::open(&self.place.root, folder, false) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            dir => dir.and_then(|dir| dir.stat(name)),
-        };
-        match found {
-            Ok(None) => Ok(()),
-            Ok(Some(_)) => Err(taken()),
-            Err(source) => Err(Stop::Failed {
-                context: "cannot look at the destination",
-                source,
-            }),
-        }
-    }
-
-    /// Gives the verified file `temp` its name.
-    fn publish(
-        &self,
-        journal: &Journal,
-        action: &Action,
-        dir: &Dir,
-        temp: &OsStr,
-        name: &OsStr,
-        mut new: FileState,
-    ) -> Result<FileState, Stop> {
-        journal.copied(action.id, &new)?;
-        self.checkpoint(Checkpoint::Copied)?;
-        journal.step(action.id, ActionStatus::Publishing)?;
-        self.checkpoint(Checkpoint::Publishing)?;
-        dir.rename_new(temp, dir, name).map_err(|source| {
-            if source.kind() == io::ErrorKind::AlreadyExists {
-                return taken();
-            }
-            Stop::Failed {
-                context: "cannot give the copy its name",
-                source,
-            }
-        })?;
-        self.checkpoint(Checkpoint::Published)?;
-        dir.sync().map_err(|source| Stop::Failed {
-            context: "cannot write the folder to the disk",
-            source,
-        })?;
-        // Some filesystems round the time only when the file is closed.
-        if let Ok(Some(found)) = dir.stat(name) {
-            new.mtime_ns = found.mtime_ns;
-        }
-        Ok(new)
-    }
-}
-
-fn taken() -> Stop {
-    Stop::Skipped("there is already something at the destination".into())
-}
-
-fn native(path: &RelPath) -> Result<PathBuf, Stop> {
-    path.to_native(Path::new(""))
-        .map_err(|e| PlanError::from(CatalogError::Corrupt(e.to_string())).into())
 }

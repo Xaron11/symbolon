@@ -4,6 +4,7 @@
 #![cfg(feature = "exec")]
 #![expect(clippy::unwrap_used, reason = "test helpers fail loudly by design")]
 
+mod changes;
 mod copies;
 
 use std::collections::BTreeMap;

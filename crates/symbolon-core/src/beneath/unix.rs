@@ -64,7 +64,8 @@ impl Dir {
             fd = match next {
                 Err(Errno::NOENT) if create => {
                     match mkdirat(&fd, name, Mode::from_raw_mode(0o777)) {
-                        Ok(()) | Err(Errno::EXIST) => {}
+                        Ok(()) => sync(&fd)?,
+                        Err(Errno::EXIST) => {}
                         Err(e) => return Err(e.into()),
                     }
                     openat(&fd, name, DIR | OFlags::NOFOLLOW, Mode::empty())?
@@ -79,6 +80,22 @@ impl Dir {
     pub(crate) fn create_new(&self, name: &OsStr) -> io::Result<File> {
         let flags =
             OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        Ok(File::from(openat(
+            &self.fd,
+            name,
+            flags,
+            Mode::from_raw_mode(0o666),
+        )?))
+    }
+
+    /// Opens the file `name` for adding to its end, creating it if it is missing.
+    pub(crate) fn append(&self, name: &OsStr) -> io::Result<File> {
+        let flags = OFlags::RDWR
+            | OFlags::CREATE
+            | OFlags::APPEND
+            | OFlags::NOFOLLOW
+            | OFlags::NONBLOCK
+            | OFlags::CLOEXEC;
         Ok(File::from(openat(
             &self.fd,
             name,
@@ -156,9 +173,14 @@ impl Dir {
 
     /// Writes the directory's names to the disk, where the filesystem supports it.
     pub(crate) fn sync(&self) -> io::Result<()> {
-        match rustix::fs::fsync(&self.fd) {
-            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => Ok(()),
-            result => Ok(result?),
-        }
+        sync(&self.fd)
+    }
+}
+
+#[cfg(feature = "exec")]
+fn sync(dir: &OwnedFd) -> io::Result<()> {
+    match rustix::fs::fsync(dir) {
+        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => Ok(()),
+        result => Ok(result?),
     }
 }
