@@ -170,5 +170,14 @@
         "$description": "Width of the comparison options beside the location cards"
       }
     }
+  },
+  "plan": {
+    "card": {
+      "min-width": {
+        "$value": "320px",
+        "$type": "dimension",
+        "$description": "Least width of a backup's card in a plan's review"
+      }
+    }
   }
 }

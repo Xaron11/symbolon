@@ -24,6 +24,8 @@
 		/** Undefined for a row without a checkbox. */
 		state: (row: R) => boolean | undefined;
 		toggle: (row: R) => void;
+		/** Shows the ticks without letting anyone change them. */
+		disabled?: boolean;
 	}
 </script>
 
@@ -188,7 +190,8 @@
 			case 'list.toggleSelect': {
 				if (check) {
 					const row = rows.rows[active - rows.start];
-					if (row !== undefined && check.state(row) !== undefined) check.toggle(row);
+					if (row !== undefined && !check.disabled && check.state(row) !== undefined)
+						check.toggle(row);
 					break;
 				}
 				const next = new SvelteSet(selection);
@@ -360,6 +363,7 @@
 										tabindex="-1"
 										aria-label={check.label(row)}
 										checked={ticked}
+										disabled={check.disabled}
 										onchange={(event) => {
 											check.toggle(row);
 											// It shows the row's state, which may change later or not at all.
