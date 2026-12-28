@@ -93,7 +93,7 @@ fn write_marker(root: &Path, id: &str) -> io::Result<()> {
     let dir = Dir::open(root, Path::new(RESERVED_DIR), true)?;
     let temp = format!("{TEMP_PREFIX}{id}");
     let temp = OsStr::new(&temp);
-    let mut file = dir.create_new(temp)?;
+    let mut file = dir.create_new(temp, false)?;
     let written = file
         .write_all(&text)
         .and_then(|()| file.sync_all())

@@ -6,7 +6,11 @@ mod dupes;
 mod follow;
 mod generate;
 mod location;
+mod plan;
+mod quarantine;
 mod scan;
+#[cfg(debug_assertions)]
+mod test_abort;
 #[cfg(debug_assertions)]
 mod test_mounts;
 mod transfer;
@@ -28,6 +32,8 @@ pub(crate) fn run(cli: &Cli) -> anyhow::Result<Exit> {
         Command::Location(command) => location::run(&cli.global, command),
         Command::Scan(args) => scan::run(&cli.global, args),
         Command::Diff(args) => diff::run(&cli.global, args),
+        Command::Plan(command) => plan::run(&cli.global, command),
+        Command::Quarantine(command) => quarantine::run(&cli.global, command),
         Command::Export(args) => transfer::export(&cli.global, args),
         Command::Import(args) => transfer::import(&cli.global, args),
         Command::Dupes(args) => dupes::run(&cli.global, args),

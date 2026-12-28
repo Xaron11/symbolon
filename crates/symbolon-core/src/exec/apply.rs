@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Sender;
 
 use super::recover::Settled;
-use super::{Checkpoint, ExecError, ExecEvent, ExecOptions, ExecSummary, Place, StoppedSide};
+use super::{
+    Checkpoint, ExecError, ExecEvent, ExecOptions, ExecSummary, LeftFile, Place, StoppedSide,
+};
 use crate::catalog::Catalog;
 use crate::hash::HashAlgo;
 use crate::plan::journal::{Journal, Mode};
@@ -70,16 +72,25 @@ impl From<PlanError> for Stop {
 }
 
 impl Run {
-    /// Applies or undoes what is left of the plan on `backups`.
-    pub(super) fn all(&self, backups: &[Place]) -> Result<ExecSummary, ExecError> {
+    /// Applies or undoes what is left of the plan on `backups`, grouped by location.
+    pub(super) fn all(&self, backups: &[Vec<Place>]) -> Result<ExecSummary, ExecError> {
         let results: Vec<_> = std::thread::scope(|scope| {
             let threads: Vec<_> = backups
                 .iter()
-                .map(|place| scope.spawn(move || Side::new(self, place).work()))
+                .map(|places| {
+                    scope.spawn(move || {
+                        let sides = places.iter().map(|place| Side::new(self, place).work());
+                        sides.collect::<Vec<_>>()
+                    })
+                })
                 .collect();
             threads
                 .into_iter()
-                .map(|thread| thread.join().unwrap_or(Err(ExecError::Panicked)))
+                .flat_map(|thread| {
+                    thread
+                        .join()
+                        .unwrap_or_else(|_| vec![Err(ExecError::Panicked)])
+                })
                 .collect()
         });
         let mut total = ExecSummary::default();
@@ -92,6 +103,7 @@ impl Run {
             total.without_permissions += side.without_permissions;
             total.cancelled |= side.cancelled;
             total.stopped.extend(side.stopped);
+            total.left_folders.extend(side.left_folders);
         }
         if let Some(checkpoint) = &self.options.checkpoint
             && checkpoint("", Checkpoint::Finishing).is_err()
@@ -231,6 +243,18 @@ impl Side<'_> {
                 return Err(ExecError::Panicked);
             }
             let removed = self.remove_folder(&folder);
+            // It is also not found, or not removable, when the drive just went away.
+            if let Some(reason) = self.place.gone(&self.run.catalog) {
+                self.stop_side(reason, summary);
+                return Ok(());
+            }
+            let removed = removed.unwrap_or_else(|error| {
+                summary.left_folders.push(LeftFile {
+                    path: format!("{}:{}", location.label, folder.key()),
+                    reason: error.to_string(),
+                });
+                false
+            });
             journal.folder_settled(plan, side, location.id, &folder, removed)?;
         }
         Ok(())

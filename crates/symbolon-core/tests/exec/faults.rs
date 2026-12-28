@@ -121,9 +121,9 @@ fn a_crash_at_any_step_loses_nothing() {
                 action.target.state.is_some() && action.kind != ActionKind::Move
             );
         }
-        assert_eq!(f.actions(f.plan()), [], "step {at}: the catalog is right");
+        assert!(f.nothing_differs(), "step {at}: the catalog is right");
         f.scan("bak");
-        assert_eq!(f.actions(f.plan()), [], "step {at}: and a scan agrees");
+        assert!(f.nothing_differs(), "step {at}: and a scan agrees");
     }
 }
 
@@ -273,13 +273,11 @@ proptest! {
         backup in files(),
         crashes in prop::collection::vec(0_usize..20, 1..3),
     ) {
+        prop_assume!(source != backup);
         let source: Vec<_> = source.into_iter().collect();
         let backup: Vec<_> = backup.into_iter().collect();
         let whole = Fixture::pair(&source, &backup);
         let plan = whole.plan();
-        if whole.actions(plan).is_empty() {
-            return Ok(());
-        }
         whole.apply(plan).unwrap();
 
         let f = Fixture::pair(&source, &backup);

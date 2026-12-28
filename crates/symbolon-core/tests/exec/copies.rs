@@ -49,8 +49,7 @@ fn copies_are_verified_and_recorded() {
     // The catalog knows the new files and folders without another scan, and a scan agrees.
     let equal = |f: &Fixture| f.compare(&["src", "bak"]).summary().unwrap();
     let before = equal(&f);
-    let next = f.plan();
-    assert_eq!(f.statuses(next), Vec::<String>::new());
+    assert!(f.nothing_differs());
     let scan = Scanner::start(&f.catalog, "bak", ScanOptions::default()).unwrap();
     assert_eq!(scan.wait().unwrap().counts.reused_hashes, 3);
     assert_eq!(equal(&f), before);
@@ -266,7 +265,10 @@ fn applying_twice_has_nothing_to_do() {
     let plan = f.plan();
     f.apply(plan).unwrap();
     assert!(matches!(f.apply(plan), Err(ExecError::NothingToDo)));
-    let draft = f.plan_to(&["src", "bak"]);
+    f.write("src", "b", "2", 1_000);
+    f.scan("src");
+    let draft = f.plan();
+    f.plans().tick(draft, &Selection::All, false).unwrap();
     assert!(matches!(f.apply(draft), Err(ExecError::NothingToDo)));
     f.plans().discard(draft).unwrap();
     assert!(matches!(f.apply(draft), Err(ExecError::NotDraft(id)) if id == draft));
@@ -349,4 +351,61 @@ fn permissions_are_copied_only_when_asked() {
             assert_eq!(mode(f.root("bak").join(name)), expected, "{name}");
         }
     }
+}
+
+#[test]
+fn a_plan_changed_after_it_was_shown_is_not_applied() {
+    let f = Fixture::pair(&[("a", "1"), ("b", "2")], &[]);
+    let plan = f.plan();
+    let ids: Vec<_> = f.actions(plan).iter().map(|a| a.id).collect();
+    f.plans()
+        .tick(plan, &Selection::Actions(vec![ids[1]]), false)
+        .unwrap();
+    let shown = Executor::remaining(&f.catalog, plan).unwrap();
+    assert_eq!(shown.totals.len(), 1);
+    // Another file of the same kind and size, so the totals are the same.
+    f.plans()
+        .tick(plan, &Selection::Actions(vec![ids[1]]), true)
+        .unwrap();
+    f.plans()
+        .tick(plan, &Selection::Actions(vec![ids[0]]), false)
+        .unwrap();
+    let refused = Executor::start(&f.catalog, plan, confirmed().agreed(&shown));
+    assert!(matches!(refused, Err(ExecError::PlanChanged(id)) if id == plan));
+    assert_eq!(f.info(plan).status, PlanStatus::Draft);
+    assert_eq!(f.files("bak"), tree(&[]));
+
+    let shown = Executor::remaining(&f.catalog, plan).unwrap();
+    let run = Executor::start(&f.catalog, plan, confirmed().agreed(&shown)).unwrap();
+    assert_eq!(run.wait().unwrap().done, 1);
+    assert_eq!(f.files("bak"), tree(&[("b", "2")]));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_private_file_is_private_while_it_is_copied() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use symbolon_core::plan::{PlanOptions, Role};
+    let f = Fixture::pair(&[("key", "secret")], &[]);
+    let options = PlanOptions {
+        permissions: true,
+        ..PlanOptions::default()
+    };
+    let roles = [Role::Source, Role::Backup];
+    let plan = f
+        .plans()
+        .create(&f.compare(&["src", "bak"]), &roles, options)
+        .unwrap();
+    let root = f.root("bak");
+    let options = confirmed().checkpoint(move |_, step| {
+        if step == Checkpoint::TempWritten {
+            for entry in fs::read_dir(&root).unwrap() {
+                let meta = entry.unwrap().metadata().unwrap();
+                assert!(meta.is_dir() || meta.permissions().mode() & 0o777 == 0o600);
+            }
+        }
+        Ok(())
+    });
+    let run = Executor::start(&f.catalog, plan, options).unwrap();
+    assert_eq!(run.wait().unwrap().done, 1);
 }

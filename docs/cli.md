@@ -1,6 +1,6 @@
 # Command-line usage
 
-`symbolon` compares directories, disks and pendrives from the shell. This chapter walks through a typical session, then covers output formats, exit codes and scripting. Every command has `--help`, and `man symbolon` works where the man pages are installed. The conventions here are decided in [ADR-0011](adr/0011-cli-conventions.md).
+`symbolon` compares directories, disks and pendrives from the shell, and brings backups up to date. This chapter walks through a typical session, then covers output formats, exit codes and scripting. Every command has `--help`, and `man symbolon` works where the man pages are installed. The conventions here are decided in [ADR-0011](adr/0011-cli-conventions.md).
 
 ## Installing
 
@@ -110,6 +110,92 @@ Useful options:
 - `--case-insensitive` and `--nfc` match paths regardless of letter case or Unicode spelling, for example between Linux and Windows or macOS disks.
 - `--fast 2s` treats files of equal size whose times differ by at most 2 seconds as equal without reading them, marked `(assumed)`: fast, but not proof.
 
+### Update a backup
+
+A **plan** lists what would make one or more backups match a source. You review it, and nothing is written before you say so.
+
+```console
+$ symbolon plan create laptop backup
+PLAN  STATUS  CREATED               SOURCE  BACKUPS  CHANGES  TICKED  TO COPY  PROBLEMS
+1     draft   2026-12-27T18:30:00Z  laptop  backup   5        4       22 B     0
+nothing is written yet: review it with `symbolon plan show 1`, then `symbolon plan apply 1 --apply`
+$ symbolon plan show 1
+BACKUP  CHANGE   ALL  SIZE  TICKED  SIZE
+backup  move     2    30 B  2       30 B
+backup  replace  1    9 B   1       9 B
+backup  copy     1    13 B  1       13 B
+backup  remove   1    8 B   0       0 B
+
+backup: 22 B to copy; 412.6 GiB free
+
+TICKED  CHANGE   BACKUP  PATH                               SIZE  STATUS  NOTE
+yes     move     backup  old/beach.jpg -> photos/beach.jpg  12 B
+yes     move     backup  todo-list.txt -> todo.txt          18 B
+yes     replace  backup  draft.txt                          9 B
+yes     copy     backup  notes-copy.txt                     13 B
+no      remove   backup  2019.txt                           8 B
+```
+
+Only ticked changes are applied. Files that only the backup has start unticked, and so do backup files that are newer than the source's or that were edited in the backup. Change that with `plan tick` and `plan untick`:
+
+```sh
+symbolon plan tick 1 --only remove          # also remove what only the backup has
+symbolon plan untick 1 --under photos/raw   # leave this folder of the backup alone
+```
+
+`--only` takes `copy`, `replace`, `move`, `remove`, `mkdir` and `problem`, and `--under` a path in the backup, which includes files that would move out of it; `plan show` accepts both too. A `problem` is a difference that a plan cannot settle, such as a file where the backup has a folder; it is listed and never applied.
+
+`plan apply 1` shows what would happen, and `plan apply 1 --apply` does it:
+
+```console
+$ symbolon plan apply 1 --apply
+  backup at /mnt/usb/Documents: move 2 files (30 B), replace 1 file (9 B), copy 1 file (13 B)
+Apply plan 1? [y/N] y
+PLAN  STATUS   DONE  SKIPPED  FAILED  COPIED
+1     applied  4     0        0       22 B
+```
+
+- **Nothing is deleted or overwritten.** Removed files and old versions move to the backup's quarantine, `.symbolon/quarantine/`. They use space there until you empty it.
+- **Every copy is checked.** It is read back and compared before it gets its name.
+- **Files that changed since the plan was made are left alone** and listed; the exit code is then 1. Scan again and make a new plan for them.
+- **It can be interrupted.** After Ctrl-C, a crash or a pulled cable, run the same command again to continue, or `plan undo` to go back.
+- **An unknown folder needs your word.** A backup without a device ID, such as a network share, is confirmed once. It then gets an ID file, `.symbolon/location.json`, by which it is recognized.
+
+`plan undo 1` returns old versions, moved and removed files to their places, moves what the plan had copied to quarantine, and removes the folders it created if they are empty. Files that changed since then are left alone.
+
+Options of `plan create`:
+
+- Several backups can be given: `plan create laptop usb nas:Documents`. Each is brought in line with the first location. All that still have changes left must be connected when the plan is applied.
+- `--permissions` copies file permissions as well. Where a backup cannot store them, such as a FAT pendrive or on Windows, files are copied without them and counted. Without the option, copies get the usual permissions for new files, so other users of the computer may be able to read a copy of a private file.
+- `--case-insensitive` and `--nfc` match paths as in `diff`.
+
+`plan list` shows every plan, and `plan discard 1` drops one that was not applied. Phones and imported locations cannot be backups. Folders that only the backup has are not removed, so `diff` may still list empty ones, for example after their files moved.
+
+For scripts and schedules, `--yes` answers the questions. It never applies changes that are not ticked:
+
+```sh
+set -e
+symbolon scan laptop backup --quiet
+created=$(symbolon plan create laptop backup --json)
+plan=$(printf '%s' "$created" | jq -r '.plans[0].id // empty')
+[ -z "$plan" ] || symbolon plan apply "$plan" --apply --yes
+```
+
+Keep `plan create` on its own line as above. In a pipe, the shell would ignore its failure. `plan apply` exits with 1 if it left files alone.
+
+### The quarantine
+
+```console
+$ symbolon quarantine list backup
+RUN                       FILES  SIZE
+20261227-183000-7feafb50  1      9 B
+$ symbolon quarantine restore backup 20261227-183000-7feafb50
+$ symbolon quarantine empty backup
+Delete 1 file (9 B) from the quarantine at /mnt/usb/Documents for good? This cannot be undone. [y/N]
+```
+
+`restore` moves the files of a run back to where they were, and leaves those whose place is taken. It works without the catalog that made the plan. `empty` is the only command that deletes files, and it keeps runs of a plan that is not finished. Name runs to delete only those.
+
 ### Find duplicates
 
 ```console
@@ -179,13 +265,13 @@ $ symbolon dupes laptop --json | jq '.totals[].redundant_bytes'
 
 ## Exit codes
 
-| Code | Meaning                                                                                                                          |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------- |
-| 0    | Success. For `diff`: everything compared is identical.                                                                           |
-| 1    | `diff` found differences (anything not identical, including unverified files).                                                   |
-| 2    | Invalid command line.                                                                                                            |
-| 3    | Error: unknown label, unreadable catalog, mixed hash algorithms, I/O failure.                                                    |
-| 4    | Needs a choice: an import conflict, a location already being scanned, a missing `--yes`, a device that is ambiguous or replaced. |
-| 130  | Stopped with Ctrl-C after cleaning up.                                                                                           |
+| Code | Meaning                                                                                                                                                                             |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | Success. For `diff`: everything compared is identical.                                                                                                                              |
+| 1    | `diff` found differences (anything not identical, including unverified files). `plan apply`, `plan undo` and `quarantine`: some files were left alone, or a backup was given up on. |
+| 2    | Invalid command line.                                                                                                                                                               |
+| 3    | Error: unknown label, unreadable catalog, mixed hash algorithms, I/O failure.                                                                                                       |
+| 4    | Needs a choice: an import conflict, a location already being scanned, a missing `--yes`, a device that is ambiguous, replaced or not connected.                                     |
+| 130  | Stopped with Ctrl-C after cleaning up.                                                                                                                                              |
 
 So `symbolon diff laptop backup --quiet --summary >/dev/null && echo "backup is current"` works as a check in scripts.

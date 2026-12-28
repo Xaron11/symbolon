@@ -71,6 +71,7 @@ impl Plans {
     /// - [`PlanError::NeverScanned`] or [`PlanError::LooksUnmounted`] if what the catalog knows
     ///   about the source or a backup cannot be relied on.
     /// - [`PlanError::SourceEmpty`] if nothing is recorded beneath the source side.
+    /// - [`PlanError::NothingToPlan`] if there would be no actions.
     /// - [`PlanError::Compare`], [`PlanError::Catalog`] or a database error.
     pub fn create(
         &self,
@@ -103,7 +104,7 @@ impl Plans {
              CREATE TEMP TABLE new_actions AS SELECT 0 AS rank, * FROM main.plan_actions LIMIT 0;",
         )?;
         for_each_row(cmp, &RowFilter::default(), |row| planner.plan(&tx, row))?;
-        tx.execute(
+        let added = tx.execute(
             "INSERT INTO main.plan_actions
                  (plan_id, seq, kind, ticked, note, src_side, src_path_raw, src_size, src_mtime_ns,
                   src_digest, dst_side, dst_path_raw, old_size, old_mtime_ns, old_digest)
@@ -113,6 +114,9 @@ impl Plans {
              FROM temp.new_actions",
             [id.get()],
         )?;
+        if added == 0 {
+            return Err(PlanError::NothingToPlan);
+        }
         tx.execute_batch("DROP TABLE temp.new_actions")?;
         tx.commit()?;
         Ok(id)

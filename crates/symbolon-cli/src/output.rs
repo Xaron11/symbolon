@@ -62,6 +62,12 @@ impl<T: Serialize + ?Sized> Serialize for Named<'_, T> {
     }
 }
 
+/// Pretty JSON nested `depth` levels deep.
+pub(crate) fn nested(value: &impl Serialize, depth: usize) -> serde_json::Result<String> {
+    let text = serde_json::to_string_pretty(value)?;
+    Ok(text.replace('\n', &format!("\n{}", "  ".repeat(depth))))
+}
+
 /// `text` safe to print on a terminal: control characters and bidirectional overrides become
 /// `%XX` per UTF-8 byte, like the bytes path keys escape. File names and imported data are not
 /// trusted to drive the terminal.

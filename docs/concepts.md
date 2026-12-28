@@ -93,6 +93,29 @@ Example with two locations, `laptop` and `pendrive`:
 
 Comparing lazily hashed locations reads only what decides a category: files with a size no other candidate has are never read, partial hashes rule out most differences cheaply, and full hashes are computed only where partial hashes match. A fast mode can assume "same size and modification time means same content"; such results are always marked as unverified.
 
-## Write operations
+## Plans
 
-Symbolon is read-only until milestone M7. Writes will always be planned first (an action plan you can review), dry-run by default, and reversible: "delete" moves files to a quarantine directory, copies are verified by hashing the destination, and every action is journaled.
+A **plan** lists the changes that make one or more **backups** match a **source** ([ADR-0028](adr/0028-safe-writes.md)). It is made from a comparison and stored in the catalog. Each change is one of:
+
+| Change      | What happens in the backup                                                               |
+| ----------- | ---------------------------------------------------------------------------------------- |
+| **copy**    | A file it does not have is copied.                                                       |
+| **replace** | A file with other content is copied; the old version goes to quarantine.                 |
+| **move**    | A file it has at another path is moved or renamed there, without copying.                |
+| **remove**  | A file that the source does not have goes to quarantine.                                 |
+| **mkdir**   | An empty folder is created.                                                              |
+| **problem** | Nothing: a difference that needs a person, such as a file where the source has a folder. |
+
+You decide which changes are **ticked**; only those are applied. Removals, and replacing a file that is newer or was edited in the backup, start unticked.
+
+A plan records the size and time of each file. When it is applied, a file that no longer matches is left alone and reported, so an old plan cannot overwrite newer work. Copies are written under a temporary name, read back and compared, and only then get their name.
+
+## Quarantine and undo
+
+Nothing is deleted. Removed files and old versions move to `.symbolon/quarantine/` in the backup, in one folder per **run**, with a list of where they came from. They can be put back even without the catalog, and take space until the quarantine is emptied.
+
+Every step is recorded before it is taken. A plan that was interrupted can be continued, or **undone**: old versions, moved and removed files return to their places, what was copied goes to quarantine, and folders the plan created are removed if they are empty.
+
+## Location ID
+
+A network share or a drive without a device ID cannot be told apart from an empty folder left in its place. So before it is first written to, you confirm that the folder is the right one, and Symbolon leaves a random ID in `.symbolon/location.json`. From then on the location is only recognized where that ID is.

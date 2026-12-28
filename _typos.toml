@@ -4,3 +4,6 @@ extend-exclude = ["LICENSE-*", "*.lock", "pnpm-lock.yaml", "crates/symbolon-app/
 [default.extend-words]
 # Greek: "token"; the project name.
 symbolon = "symbolon"
+
+[default.extend-identifiers]
+WRONLY = "WRONLY"

@@ -12,6 +12,7 @@ use symbolon_core::compare::{
 };
 use symbolon_core::hash::{HashAlgo, hash_bytes};
 use symbolon_core::pathkey::RelPath;
+use symbolon_core::plan::{ActionFilter, PlanOptions, Plans, Role, Selection};
 use symbolon_core::query::Page;
 
 const FILES: u64 = 200_000;
@@ -229,4 +230,53 @@ fn cursor_walk_is_linear() {
     if !cfg!(debug_assertions) {
         assert!(took.as_secs_f64() < 1.5, "cursor walk took {took:?}");
     }
+}
+
+#[test]
+#[ignore = "builds two 200k-entry locations; run with `just test-acceptance`"]
+fn plans_with_200k_actions_can_be_paged() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let catalog = populate(dir.path());
+    // Everything in a is new in an empty backup.
+    let root = dir.path().join("c");
+    std::fs::create_dir(&root).expect("root");
+    catalog
+        .add_location(NewLocation::local("c", &root))
+        .expect("location");
+    let conn = Connection::open(catalog.path()).expect("connect");
+    // Planning needs completed scans, and something at the source's root.
+    conn.execute_batch(
+        "INSERT INTO scans (location_id, started_at, finished_at, status)
+             SELECT id, 0, 0, 'completed' FROM locations",
+    )
+    .expect("scans");
+    std::fs::write(dir.path().join("a/file"), "").expect("file");
+    let cmp = Comparison::new(
+        &catalog,
+        &[Side::location("a"), Side::location("c")],
+        CompareOptions::default(),
+    )
+    .expect("compare");
+
+    let plans = Plans::open(&catalog).expect("plans");
+    let started = Instant::now();
+    let plan = plans
+        .create(&cmp, &[Role::Source, Role::Backup], PlanOptions::default())
+        .expect("plan");
+    let planned = started.elapsed();
+    let count = FILES + EMPTY_DIRS;
+    let filter = ActionFilter::default();
+    let started = Instant::now();
+    let page = plans
+        .actions(plan, &filter, &Page::at(count - 100, 100))
+        .expect("last page");
+    let read = started.elapsed();
+    assert_eq!((page.items.len(), page.next), (100, None));
+    let started = Instant::now();
+    let changed = plans.tick(plan, &Selection::All, false).expect("untick");
+    let ticked = started.elapsed();
+    assert_eq!(changed, count);
+    eprintln!(
+        "{count} actions: planned in {planned:.2?}, last page in {read:.1?}, unticked in {ticked:.2?}"
+    );
 }

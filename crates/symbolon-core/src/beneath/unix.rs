@@ -93,21 +93,23 @@ impl Dir {
         Ok(Self { fd })
     }
 
-    /// Creates the file `name` for writing and reading back; fails if anything has the name.
-    pub(crate) fn create_new(&self, name: &OsStr) -> io::Result<File> {
+    /// Creates the file `name` for writing and reading back; fails if anything has the name. Only
+    /// the owner can open a `private` one.
+    pub(crate) fn create_new(&self, name: &OsStr, private: bool) -> io::Result<File> {
         let flags =
             OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         Ok(File::from(openat(
             &self.fd,
             name,
             flags,
-            Mode::from_raw_mode(0o666),
+            Mode::from_raw_mode(if private { 0o600 } else { 0o666 }),
         )?))
     }
 
     /// Opens the file `name` for adding to its end, creating it if it is missing.
+    /// It cannot be read: the network folders of GNOME refuse that for such a file.
     pub(crate) fn append(&self, name: &OsStr) -> io::Result<File> {
-        let flags = OFlags::RDWR
+        let flags = OFlags::WRONLY
             | OFlags::CREATE
             | OFlags::APPEND
             | OFlags::NOFOLLOW

@@ -16,6 +16,7 @@ use crate::beneath::{self, Dir, Found};
 use crate::catalog::Catalog;
 use crate::pathkey::{PathEncoding, RelPath, escape_raw, raw_from_escaped};
 use crate::plan::FileState;
+use crate::plan::PlanId;
 use crate::plan::journal::{Effect, Journal};
 use crate::scan::lock::LocationLock;
 use crate::source::EntryKind;
@@ -95,11 +96,15 @@ fn record(
     let mut line = serde_json::to_vec(&line)?;
     line.push(b'\n');
     let beside = Dir::open(root, &run_folder(run), false)?;
-    let mut manifest = beside.append(OsStr::new(MANIFEST))?;
-    if !ends_with_newline(&mut manifest)? {
+    let whole = match beneath::open(root, &run_folder(run).join(MANIFEST)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+        manifest => ends_with_newline(&mut manifest?)?,
+    };
+    if !whole {
         // A crash cut the last line off. Its file was not moved.
         line.insert(0, b'\n');
     }
+    let mut manifest = beside.append(OsStr::new(MANIFEST))?;
     manifest.write_all(&line)?;
     manifest.sync_all()?;
     beside.sync()?;
@@ -129,7 +134,7 @@ pub struct QuarantineRun {
     pub bytes: u64,
 }
 
-/// A file that was left where it is.
+/// A file or folder that was left where it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LeftFile {
@@ -207,6 +212,21 @@ pub fn quarantine_runs(root: &Path) -> Result<Vec<QuarantineRun>, ExecError> {
     })
 }
 
+/// The plan that stopped halfway and may still need the quarantined files of this run. Such a run
+/// can be neither restored nor emptied.
+///
+/// # Errors
+///
+/// A catalog error.
+pub fn unfinished_run(
+    catalog: &Catalog,
+    label: &str,
+    run_id: &str,
+) -> Result<Option<PlanId>, ExecError> {
+    let location = catalog.location(label)?.id;
+    Ok(Journal::open(catalog)?.unfinished_run(location, run_id)?)
+}
+
 /// Moves the quarantined files of a run back to their original paths, going only by the manifest
 /// in the location. Files whose place is taken are left.
 ///
@@ -253,7 +273,7 @@ pub fn restore_run(
 ///
 /// # Errors
 ///
-/// Like [`restore_run`]. The runs before the one with the error are emptied.
+/// Like [`restore_run`]; nothing is deleted then.
 pub fn empty_quarantine(
     catalog: &Catalog,
     label: &str,
@@ -261,8 +281,12 @@ pub fn empty_quarantine(
 ) -> Result<QuarantineSummary, ExecError> {
     let (place, _lock) = ready(catalog, label)?;
     let mut summary = QuarantineSummary::default();
-    for run_id in run_ids {
-        let listed = open_run(catalog, &place, run_id)?;
+    // Every run is checked before anything is deleted.
+    let runs = run_ids
+        .iter()
+        .map(|run_id| Ok((run_id, open_run(catalog, &place, run_id)?)))
+        .collect::<Result<Vec<_>, ExecError>>()?;
+    for (run_id, listed) in runs {
         let mut folders = BTreeSet::new();
         for (text, path) in listed.paths {
             let Some(path) = path else {

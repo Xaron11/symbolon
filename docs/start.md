@@ -179,7 +179,7 @@ Rules:
 
 ## 8. Write operations (designed early, implemented last)
 
-Read-only is the priority. When writes arrive (M7), they must be safe by construction:
+Read-only is the priority. When writes arrive (M7), they must be safe by construction ([ADR-0028](adr/0028-safe-writes.md) has the decisions):
 
 1. **Plan, never act directly.** Comparison results produce an `ActionPlan` (data): copy A→B, move within a location, quarantine. The plan is serializable and reviewable.
 2. **Dry-run by default.** CLI requires an explicit `--apply`. GUI requires a review screen showing every action, bytes affected, and conflicts.

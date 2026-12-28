@@ -379,3 +379,23 @@ fn a_folder_created_for_a_copy_that_failed_is_removed_too() {
     f.undo(plan).unwrap();
     assert_eq!(folders(&f), Vec::<String>::new());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_removed_is_reported() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (f, plan) = with_new_folders();
+    f.apply(plan).unwrap();
+    let folder = f.root("bak").join("empty");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+    let summary = f.undo(plan).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    // `empty` itself is not empty then, which needs no words.
+    let left: Vec<_> = summary
+        .left_folders
+        .iter()
+        .map(|left| left.path.as_str())
+        .collect();
+    assert_eq!(left, ["bak:empty/inner"]);
+    assert_eq!(f.info(plan).status, PlanStatus::Undone);
+}

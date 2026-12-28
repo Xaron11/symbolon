@@ -352,18 +352,28 @@ impl Side<'_> {
         dir.map_err(failed(OPEN_FOLDER))
     }
 
-    /// Removes a folder of the backup if it is empty; returns whether it is gone.
-    pub(super) fn remove_folder(&self, path: &RelPath) -> bool {
+    /// Removes a folder of the backup; `false` if it is in use, or is no longer a folder.
+    pub(super) fn remove_folder(&self, path: &RelPath) -> io::Result<bool> {
         let Ok(spot) = Spot::new(path) else {
-            return false;
+            return Ok(false);
         };
         let removed = Dir::open(&self.place.root, &spot.folder, false).and_then(|dir| {
             dir.remove_dir(&spot.name)?;
             dir.sync()
         });
         match removed {
-            Ok(()) => true,
-            Err(e) => e.kind() == io::ErrorKind::NotFound,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::DirectoryNotEmpty
+                        | io::ErrorKind::AlreadyExists
+                        | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(true),
         }
     }
 
