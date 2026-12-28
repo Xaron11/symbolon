@@ -1,5 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import { SvelteSet } from 'svelte/reactivity';
 import { describe, expect, it, vi } from 'vitest';
 import { expectNoAxeViolations } from '../../../test/axe';
 import { memorySource } from '../../data/memory';
@@ -59,6 +60,48 @@ describe('DataTable', () => {
 		expect(source.calls.every((c) => c.offset + c.limit >= 4800)).toBe(true);
 		await user.keyboard('gg');
 		expect(activeRow(grid)?.getAttribute('aria-rowindex')).toBe('2');
+	});
+
+	it('ticks rows through the checkbox column instead of selecting them', async () => {
+		const user = userEvent.setup();
+		const onopen = vi.fn();
+		const ticked = new SvelteSet(['file2.jpg']);
+		const toggle = vi.fn((f: File) => {
+			if (!ticked.delete(f.name)) ticked.add(f.name);
+		});
+		const check = {
+			label: (f: File) => `Include ${f.name}`,
+			state: (f: File) => (f.name === 'file0.jpg' ? undefined : ticked.has(f.name)),
+			toggle
+		};
+		const { grid, container } = await table(files(4), { check, onopen, openOnClick: true });
+		const box = (name: string) =>
+			screen.getByRole<HTMLInputElement>('checkbox', { name: `Include ${name}` });
+		expect(screen.queryByRole('checkbox', { name: 'Include file0.jpg' })).toBeNull();
+		expect(box('file2.jpg').checked).toBe(true);
+
+		await user.click(box('file1.jpg'));
+		expect(toggle).toHaveBeenCalledTimes(1);
+		expect(onopen).not.toHaveBeenCalled();
+		expect(box('file1.jpg').checked).toBe(true);
+		expect(document.activeElement).toBe(grid);
+
+		await user.keyboard('j ');
+		expect(toggle).toHaveBeenLastCalledWith({ name: 'file2.jpg', size: 20 });
+		expect(box('file2.jpg').checked).toBe(false);
+		await user.keyboard('gg ');
+		expect(toggle).toHaveBeenCalledTimes(2);
+		await expectNoAxeViolations(container);
+	});
+
+	it('keeps a checkbox as it was when the toggle changes nothing', async () => {
+		const user = userEvent.setup();
+		const check = { label: (f: File) => f.name, state: () => false, toggle: vi.fn() };
+		await table(files(2), { check });
+		const box = screen.getByRole<HTMLInputElement>('checkbox', { name: 'file1.jpg' });
+		await user.click(box);
+		expect(check.toggle).toHaveBeenCalledOnce();
+		expect(box.checked).toBe(false);
 	});
 
 	it('selects with Space, opens with Enter, moves columns with h and l', async () => {

@@ -1,3 +1,4 @@
+import { SvelteSet } from 'svelte/reactivity';
 import {
 	createChangeHub,
 	toApiError,
@@ -32,6 +33,10 @@ export interface CompareSession {
 	readonly error: ApiError | undefined;
 	/** Which rows the drill-down and charts show. */
 	filter: ApiFilter;
+	/** Keys of the rows picked for a plan; kept across filters, sorting and refreshes. */
+	readonly picked: ReadonlySet<string>;
+	togglePick(key: string): void;
+	clearPicks(): void;
 	/** Notified whenever verification refreshed the results. */
 	readonly changes: ChangeHub;
 	open(): Promise<void>;
@@ -50,6 +55,7 @@ export function createCompareSession(backend: Backend, request: CompareRequest):
 	let verify = $state.raw<VerifyState>({ state: 'running' });
 	let error = $state.raw<ApiError | undefined>(undefined);
 	let filter = $state.raw<ApiFilter>({});
+	const picked = new SvelteSet<string>();
 	let closed = false;
 	const changes = createChangeHub();
 
@@ -104,6 +110,13 @@ export function createCompareSession(backend: Backend, request: CompareRequest):
 		},
 		set filter(next) {
 			filter = next;
+		},
+		picked,
+		togglePick(key) {
+			if (!picked.delete(key)) picked.add(key);
+		},
+		clearPicks() {
+			picked.clear();
 		},
 		changes,
 		async open() {
