@@ -576,7 +576,7 @@ impl AppState {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod testing {
     use std::fs;
     use std::time::{Duration, Instant};
 
@@ -584,24 +584,33 @@ mod tests {
     use symbolon_core::scan::{ScanOptions, Scanner};
 
     use super::*;
-    use crate::compare::{ApiFilter, CompareRequest, SideRequest, VerifyUpdate};
-    use crate::error::ErrorKind;
+    use crate::compare::{CompareRequest, SideRequest, VerifyUpdate};
+    use crate::plan_runs::{PlanUpdate, RunMode};
     use crate::sink::testing::Collect;
     use crate::state::testing::state;
 
-    struct Fixture {
-        dir: tempfile::TempDir,
-        state: AppState,
+    /// Paths and contents of a folder's files.
+    pub(crate) type Files<'a> = &'a [(&'a str, &'a str)];
+
+    pub(crate) struct Fixture {
+        pub(crate) dir: tempfile::TempDir,
+        pub(crate) state: AppState,
+        labels: Vec<String>,
     }
 
     /// Scanned folders `src` and `bak` with these files, all of one age.
-    fn fixture(source: &[(&str, &str)], backup: &[(&str, &str)]) -> Fixture {
+    pub(crate) fn fixture(source: Files<'_>, backup: Files<'_>) -> Fixture {
+        fixture_of(&[("src", source), ("bak", backup)])
+    }
+
+    /// Scanned folders with these labels and files, the source first.
+    pub(crate) fn fixture_of(folders: &[(&str, Files<'_>)]) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let state = state(dir.path(), Vec::new());
-        for (label, files) in [("src", source), ("bak", backup)] {
+        for (label, files) in folders {
             let root = dir.path().join(label);
             fs::create_dir(&root).unwrap();
-            for (path, contents) in files {
+            for (path, contents) in *files {
                 let path = root.join(path);
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
                 fs::write(&path, contents).unwrap();
@@ -611,25 +620,30 @@ mod tests {
             }
             state
                 .catalog
-                .add_location(NewLocation::local(label, &root).hash_policy(HashPolicy::Lazy))
+                .add_location(NewLocation::local(*label, &root).hash_policy(HashPolicy::Lazy))
                 .unwrap();
             Scanner::start(&state.catalog, label, ScanOptions::default())
                 .unwrap()
                 .wait()
                 .unwrap();
         }
-        Fixture { dir, state }
+        let labels = folders.iter().map(|(label, _)| (*label).to_owned());
+        Fixture {
+            labels: labels.collect(),
+            dir,
+            state,
+        }
     }
 
     impl Fixture {
         /// Opens the comparison without waiting for its verification.
-        fn open(&self) -> (u32, Collect<VerifyUpdate>) {
-            let side = |label: &str| SideRequest {
-                label: label.into(),
+        pub(crate) fn open(&self) -> (u32, Collect<VerifyUpdate>) {
+            let side = |label: &String| SideRequest {
+                label: label.clone(),
                 subpath: None,
             };
             let request = CompareRequest {
-                sides: vec![side("src"), side("bak")],
+                sides: self.labels.iter().map(side).collect(),
                 nfc: false,
                 case_insensitive: false,
                 fast_ms: None,
@@ -644,29 +658,85 @@ mod tests {
             (opened.id, sink)
         }
 
-        fn plan(&self, rows: PlanRowsRequest) -> Result<i64, ApiError> {
+        /// Opens the comparison and waits until it is verified.
+        pub(crate) fn verified(&self) -> u32 {
             let (comparison, _) = self.open();
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while self.state.comparisons.is_verifying(comparison).unwrap() {
-                assert!(Instant::now() < deadline, "verification never ended");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            self.state.plan_create(request(comparison, rows))
+            wait_until("the comparison is verified", || {
+                !self.state.comparisons.is_verifying(comparison).unwrap()
+            });
+            comparison
         }
 
-        fn shown(&self, plan: i64, filter: ActionFilterView) -> Vec<ActionView> {
+        /// The first folder is the source, the others are backups.
+        pub(crate) fn request(&self, comparison: u32, rows: PlanRowsRequest) -> NewPlanRequest {
+            let mut roles = vec![RoleView::Backup; self.labels.len()];
+            roles[0] = RoleView::Source;
+            NewPlanRequest {
+                comparison,
+                roles,
+                rows,
+                permissions: false,
+            }
+        }
+
+        pub(crate) fn plan(&self, rows: PlanRowsRequest) -> Result<i64, ApiError> {
+            self.state.plan_create(self.request(self.verified(), rows))
+        }
+
+        pub(crate) fn shown(&self, plan: i64, filter: ActionFilterView) -> Vec<ActionView> {
             self.state.plan_actions(plan, filter, 0, 100).unwrap()
         }
-    }
 
-    fn request(comparison: u32, rows: PlanRowsRequest) -> NewPlanRequest {
-        NewPlanRequest {
-            comparison,
-            roles: vec![RoleView::Source, RoleView::Backup],
-            rows,
-            permissions: false,
+        /// Applies what is shown now, confirming every new backup.
+        pub(crate) fn apply(&self, plan: i64) -> Collect<PlanUpdate> {
+            let sink = Collect::default();
+            let left = self.state.plan_left(plan, RunMode::Apply).unwrap();
+            let confirmed = self.every_label();
+            self.state
+                .plan_start(plan, left.token, confirmed, Box::new(sink.clone()))
+                .unwrap();
+            sink
+        }
+
+        pub(crate) fn every_label(&self) -> Vec<String> {
+            let locations = self.state.catalog.locations().unwrap();
+            locations.into_iter().map(|l| l.label).collect()
+        }
+
+        pub(crate) fn read(&self, path: &str) -> Option<String> {
+            fs::read_to_string(self.dir.path().join(path)).ok()
         }
     }
+
+    fn is_end(update: &PlanUpdate) -> bool {
+        matches!(
+            update,
+            PlanUpdate::Finished { .. } | PlanUpdate::Failed { .. }
+        )
+    }
+
+    /// Waits for the run's last update.
+    pub(crate) fn end(sink: &Collect<PlanUpdate>) -> PlanUpdate {
+        wait_until("the run ends", || sink.all().iter().any(is_end));
+        sink.all().into_iter().rfind(is_end).unwrap()
+    }
+
+    pub(crate) fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < deadline, "waited too long until {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::testing::fixture;
+    use super::*;
+    use crate::error::ErrorKind;
 
     fn paths(actions: &[ActionView]) -> Vec<&str> {
         actions.iter().map(|a| a.path.as_str()).collect()
@@ -735,11 +805,12 @@ mod tests {
         let (comparison, _sink) = f.open();
         let refused = f
             .state
-            .plan_create(request(comparison, PlanRowsRequest::All));
+            .plan_create(f.request(comparison, PlanRowsRequest::All));
         let error = refused.unwrap_err();
         assert_eq!(error.kind, ErrorKind::InvalidInput);
         assert!(error.message.contains("verified"), "{}", error.message);
         assert_eq!(f.state.plans_count().unwrap(), 0);
+        f.state.comparisons.close(comparison).unwrap();
     }
 
     #[test]

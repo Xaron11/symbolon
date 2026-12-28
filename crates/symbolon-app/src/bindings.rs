@@ -2,7 +2,7 @@
 
 use tauri_specta::{Builder, collect_commands};
 
-use crate::commands::{browse, compare, locations, plans, scans};
+use crate::commands::{browse, compare, locations, plans, quarantine, scans};
 
 /// Every command the frontend can call.
 pub(crate) fn builder() -> Builder<tauri::Wry> {
@@ -51,6 +51,18 @@ pub(crate) fn builder() -> Builder<tauri::Wry> {
         plans::plan_actions,
         plans::plan_tick,
         plans::plan_create,
+        plans::plan_left,
+        plans::plan_start,
+        plans::plan_undo,
+        plans::plan_attach,
+        plans::plan_cancel,
+        plans::plans_running,
+        plans::plans_unfinished,
+        quarantine::quarantine_runs,
+        quarantine::quarantine_file_count,
+        quarantine::quarantine_files,
+        quarantine::quarantine_restore,
+        quarantine::quarantine_empty,
         browse::browse_child_count,
         browse::browse_children,
         browse::browse_subscribe,

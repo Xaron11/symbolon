@@ -27,6 +27,7 @@
 	import { formatAgo, formatBytes } from '../format';
 	import { outcomeColor, outcomeLabel, scanDuration } from '../scans/progress';
 	import { scans, statusText } from '../scans/scans.svelte';
+	import QuarantineTab from './QuarantineTab.svelte';
 	import RemoveDialog from './RemoveDialog.svelte';
 	import RenameDialog from './RenameDialog.svelte';
 	import { explain, scanBlocked, statusInfo } from './status';
@@ -45,7 +46,7 @@
 	/** Undefined while loading, null once the location is known to be gone. */
 	let location = $state<LocationView | null | undefined>(undefined);
 	let loadError = $state<string | undefined>(undefined);
-	let tab = $state<'browse' | 'scans' | 'warnings'>('browse');
+	let tab = $state<'browse' | 'scans' | 'warnings' | 'quarantine'>('browse');
 	let renaming = $state<string | undefined>(undefined);
 	let removing = $state<string | undefined>(undefined);
 
@@ -213,6 +214,11 @@
 	</div>
 {/snippet}
 
+{#snippet quarantine()}
+	<!-- Hidden tabs are rendered too, and this one reads the drive. -->
+	{#if tab === 'quarantine'}<QuarantineTab {label} />{/if}
+{/snippet}
+
 <div class="trail">
 	<Breadcrumb trail={[{ label: 'Locations', href: '/locations' }]} current={label} />
 </div>
@@ -304,7 +310,10 @@
 					value: 'warnings',
 					label: last && last.warnings > 0 ? `Warnings ${count.format(last.warnings)}` : 'Warnings',
 					content: warningList
-				}
+				},
+				...(location.kind === 'Folder'
+					? [{ value: 'quarantine' as const, label: 'Quarantine', content: quarantine }]
+					: [])
 			]}
 		/>
 	</div>

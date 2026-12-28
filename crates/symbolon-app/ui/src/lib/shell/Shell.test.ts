@@ -5,6 +5,7 @@ import { expectNoAxeViolations } from '../../test/axe';
 import { text } from '../../test/snippet';
 import { theme } from '../design/theme.svelte';
 import ShellWithTable from '../../test/ShellWithTable.svelte';
+import type { PlanRuns } from '../plans/runs.svelte';
 import type { ScanState } from '../scans/scans.svelte';
 import Shell from './Shell.svelte';
 
@@ -102,6 +103,24 @@ describe('Shell', () => {
 });
 
 describe('Shell scan status', () => {
+	it('shows a running plan, linking to it, beside running scans', () => {
+		const plans = {
+			running: [{ type: 'Started' as const, plan: 7, mode: 'Apply' as const, actions: 1, bytes: 0 }]
+		} as unknown as PlanRuns;
+		const props = { pathname: '/', navigate: vi.fn(), children: text('x'), plans };
+		const { unmount } = render(Shell, props);
+		const link = screen.getByRole('link', { name: 'Applying plan 7' });
+		expect(link.getAttribute('href')).toBe('/plans/7');
+		expect(screen.queryByText('No scans running')).toBeNull();
+		unmount();
+		const scans = {
+			running: [{ type: 'Started' as const, label: 'Photos', scanId: 1 }]
+		} as unknown as ScanState;
+		render(Shell, { ...props, scans });
+		expect(screen.getByRole('link', { name: 'Applying plan 7' })).toBeTruthy();
+		expect(screen.getByRole('link', { name: 'Scanning Photos' })).toBeTruthy();
+	});
+
 	it('shows running scans in the status bar, linking to Scans', () => {
 		const navigate = vi.fn();
 		const scanState = {

@@ -1,5 +1,7 @@
 //! Where streamed updates go: a Tauri channel in the app, a collecting sink in tests.
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use tauri::ipc::{Channel, IpcResponse};
 
 /// Receives updates; `false` means the receiver is gone and the sender should drop it.
@@ -10,6 +12,51 @@ pub(crate) trait Sink<T>: Send + Sync {
 impl<T: IpcResponse + Send + Sync> Sink<T> for Channel<T> {
     fn send(&self, value: T) -> bool {
         Channel::send(self, value).is_ok()
+    }
+}
+
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The receivers of one running piece of work and the last update they were sent, so that a
+/// window that returns can follow it.
+pub(crate) struct Feed<T>(Mutex<Watchers<T>>);
+
+struct Watchers<T> {
+    sinks: Vec<Box<dyn Sink<T>>>,
+    latest: Option<T>,
+}
+
+impl<T: Clone> Feed<T> {
+    pub(crate) fn new(sink: Box<dyn Sink<T>>) -> Self {
+        Self(Mutex::new(Watchers {
+            sinks: vec![sink],
+            latest: None,
+        }))
+    }
+
+    /// Sends `update` to every receiver and drops those that are gone.
+    pub(crate) fn publish(&self, update: T) {
+        let mut watchers = lock(&self.0);
+        watchers.sinks.retain(|sink| sink.send(update.clone()));
+        watchers.latest = Some(update);
+    }
+
+    /// Adds a receiver and sends it the latest update at once.
+    pub(crate) fn attach(&self, sink: Box<dyn Sink<T>>) {
+        let mut watchers = lock(&self.0);
+        if watchers
+            .latest
+            .clone()
+            .is_none_or(|latest| sink.send(latest))
+        {
+            watchers.sinks.push(sink);
+        }
+    }
+
+    pub(crate) fn latest(&self) -> Option<T> {
+        lock(&self.0).latest.clone()
     }
 }
 

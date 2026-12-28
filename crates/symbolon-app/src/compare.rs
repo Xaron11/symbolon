@@ -771,6 +771,19 @@ impl CompareRegistry {
         }
     }
 
+    /// Re-reads the open comparisons that have one of these locations as a side.
+    pub(crate) fn refresh_with(&self, labels: &[String]) {
+        let open: Vec<_> = lock(&self.open).values().cloned().collect();
+        for comparison in open {
+            let affected = comparison.sides.iter().any(|s| labels.contains(&s.label));
+            if affected && let Err(error) = comparison.refresh() {
+                comparison.send(VerifyUpdate::Failed {
+                    error: error.into(),
+                });
+            }
+        }
+    }
+
     pub(crate) fn summary(&self, id: u32, filter: ApiFilter) -> Result<SummaryView, ApiError> {
         let filter = RowFilter::from(filter);
         self.read(id, |c| c.filtered_summary(&filter))

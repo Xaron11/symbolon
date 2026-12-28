@@ -205,8 +205,13 @@ impl Side<'_> {
         if let Ok(Some(found)) = dir.stat(&to.name) {
             new.mtime_ns = found.mtime_ns;
         }
+        let read = self.source_of(action).map(|place| place.location.id);
         let effect = Effect {
             written: Some((to.path, &new)),
+            read: read
+                .zip(action.source.as_ref())
+                .zip(new.digest.as_ref())
+                .map(|((location, file), digest)| (location, file, digest)),
             ..Effect::default()
         };
         self.done(journal, action, &effect)?;

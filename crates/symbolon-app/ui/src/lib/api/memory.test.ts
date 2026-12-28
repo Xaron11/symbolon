@@ -135,6 +135,29 @@ describe('memory plans', () => {
 		await expect(planHeaders(backend).rows(0, 10)).resolves.toMatchObject([{ id: 7 }]);
 	});
 
+	it('plays a run to everyone who follows it', async () => {
+		const backend = createMemoryBackend(seed());
+		const first: string[] = [];
+		const returned: string[] = [];
+		const { token } = await backend.plans.left(7, 'Apply');
+		await expect(backend.plans.start(7, token + 1, [], () => undefined)).rejects.toMatchObject({
+			kind: 'PlanChanged'
+		});
+		await backend.plans.start(7, token, [], (u) => first.push(u.type));
+		backend.emitPlan(7, { type: 'Started', plan: 7, mode: 'Apply', actions: 1, bytes: 10 });
+		await expect(backend.plans.running()).resolves.toMatchObject([{ plan: 7 }]);
+		await backend.plans.attach(7, (u) => returned.push(u.type));
+		backend.emitPlan(7, {
+			type: 'Failed',
+			plan: 7,
+			mode: 'Apply',
+			error: { kind: 'Io', message: 'gone' }
+		});
+		expect(first).toEqual(['Started', 'Failed']);
+		expect(returned).toEqual(['Started', 'Failed']);
+		await expect(backend.plans.running()).resolves.toEqual([]);
+	});
+
 	it('refuses to change a plan that is no draft', async () => {
 		const backend = createMemoryBackend(seed());
 		await backend.plans.discard(7);

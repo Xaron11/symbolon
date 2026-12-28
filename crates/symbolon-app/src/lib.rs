@@ -7,13 +7,15 @@ mod compare;
 mod dto;
 mod error;
 mod locations;
+mod plan_runs;
 mod plans;
+mod quarantine;
 mod scans;
 mod sink;
 mod state;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::Manager as _;
 
@@ -28,7 +30,7 @@ compile_error!("the mcp-bridge feature is for debug builds only (ADR-0025)");
 const MCP_CAPABILITY: &str =
     r#"{"identifier":"mcp-bridge","windows":["main"],"permissions":["mcp-bridge:default"]}"#;
 
-/// How long quitting waits for running scans to stop.
+/// How long quitting waits for running scans and plans to stop.
 const EXIT_WAIT: Duration = Duration::from_secs(3);
 
 /// Starts the desktop application and blocks until it exits.
@@ -55,12 +57,15 @@ pub fn run() -> Result<(), tauri::Error> {
         })
         .build(tauri::generate_context!())?;
     app.run(|handle, event| {
-        // Scans keep what they committed and are recorded as cancelled.
+        // Scans keep what they committed and are recorded as cancelled. Plans can be continued.
         if let tauri::RunEvent::Exit = event
             && let Some(state) = handle.try_state::<Arc<AppState>>()
         {
             state.comparisons.close_all();
+            let deadline = Instant::now() + EXIT_WAIT;
+            state.runs.cancel_all();
             state.scans.cancel_all_and_wait(EXIT_WAIT);
+            state.runs.wait_idle(deadline);
         }
     });
     Ok(())

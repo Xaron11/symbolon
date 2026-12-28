@@ -17,10 +17,16 @@ import type {
 	NewLocationRequest,
 	NewPlanRequest,
 	PlanHeaderView,
+	PlanLeft,
+	PlanUpdate,
+	QuarantinedFileView,
+	QuarantineResult,
+	QuarantineRunView,
 	PlanView,
 	RecentScanView,
 	RowOrder,
 	ScanBrief,
+	RunMode,
 	ScanUpdate,
 	SizeBucketView,
 	StatsView,
@@ -126,5 +132,41 @@ export interface Backend {
 		tick(id: number, request: TickRequest, ticked: boolean): Promise<number>;
 		/** Makes a plan from an open comparison and returns its id. */
 		create(request: NewPlanRequest): Promise<number>;
+		/** What applying or undoing would do now. */
+		left(id: number, mode: RunMode): Promise<PlanLeft>;
+		/**
+		 * Applies a plan, or goes on with one that stopped early, if what is left is still what
+		 * `token` named. `confirmed` are the new backups whose folder is right.
+		 */
+		start(
+			id: number,
+			token: number,
+			confirmed: string[],
+			onUpdate: (update: PlanUpdate) => void
+		): Promise<void>;
+		undo(id: number, confirmed: string[], onUpdate: (update: PlanUpdate) => void): Promise<void>;
+		/** Follows a running plan, for a window that returned. */
+		attach(id: number, onUpdate: (update: PlanUpdate) => void): Promise<void>;
+		/** The latest update of every running plan. */
+		running(): Promise<PlanUpdate[]>;
+		cancel(id: number): Promise<void>;
+		/** Plans that stopped early, newest first, without the running ones. */
+		unfinished(): Promise<number[]>;
+	};
+	/** What plans replaced or removed in a location. Everything here reads the location's drive. */
+	readonly quarantine: {
+		/** Newest first. */
+		runs(label: string): Promise<QuarantineRunView[]>;
+		fileCount(label: string, run: string): Promise<number>;
+		files(
+			label: string,
+			run: string,
+			offset: number,
+			limit: number
+		): Promise<QuarantinedFileView[]>;
+		/** Moves the files of a run back, unless something is at their place. */
+		restore(label: string, run: string): Promise<QuarantineResult>;
+		/** Deletes the files of these runs for good. */
+		empty(label: string, runs: string[]): Promise<QuarantineResult>;
 	};
 }

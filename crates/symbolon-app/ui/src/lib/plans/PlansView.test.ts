@@ -29,6 +29,14 @@ const seed = (...headers: PlanHeaderView[]): MemorySeed => ({
 });
 
 describe('plans', () => {
+	it('offers to go on with a plan that stopped early', async () => {
+		const stopped = { ...seed(header(5, { status: 'Applying' })), unfinishedPlans: [5] };
+		renderWithBackend(PlansView, { navigate: vi.fn() }, stopped);
+		expect(await screen.findByText('Plan 5 is not finished.')).toBeTruthy();
+		const link = screen.getByRole('link', { name: 'Continue or undo it' });
+		expect(link.getAttribute('href')).toBe('/plans/5');
+	});
+
 	it('lists plans and opens one with a click', async () => {
 		const navigate = vi.fn();
 		const user = userEvent.setup();

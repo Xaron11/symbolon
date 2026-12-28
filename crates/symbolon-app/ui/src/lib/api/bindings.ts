@@ -51,6 +51,18 @@ export const commands = {
 	planActions: (id: Num, filter: ActionFilterView_Deserialize, offset: Num, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<ActionView_Serialize[]>("plan_actions", { id, filter, offset, limit }, options),
 	planTick: (id: Num, request: TickRequest_Deserialize, ticked: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Num>("plan_tick", { id, request, ticked }, options),
 	planCreate: (request: NewPlanRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Num>("plan_create", { request }, options),
+	planLeft: (id: Num, mode: RunMode, options?: InvokeOptions) => __TAURI_INVOKE<PlanLeft>("plan_left", { id, mode }, options),
+	planStart: (id: Num, token: number, confirmed: string[], onUpdate: Channel<PlanUpdate>, options?: InvokeOptions) => __TAURI_INVOKE<null>("plan_start", { id, token, confirmed, onUpdate }, options),
+	planUndo: (id: Num, confirmed: string[], onUpdate: Channel<PlanUpdate>, options?: InvokeOptions) => __TAURI_INVOKE<null>("plan_undo", { id, confirmed, onUpdate }, options),
+	planAttach: (id: Num, onUpdate: Channel<PlanUpdate>, options?: InvokeOptions) => __TAURI_INVOKE<null>("plan_attach", { id, onUpdate }, options),
+	planCancel: (id: Num, options?: InvokeOptions) => __TAURI_INVOKE<null>("plan_cancel", { id }, options),
+	plansRunning: (options?: InvokeOptions) => __TAURI_INVOKE<PlanUpdate[]>("plans_running", undefined, options),
+	plansUnfinished: (options?: InvokeOptions) => __TAURI_INVOKE<Num[]>("plans_unfinished", undefined, options),
+	quarantineRuns: (label: string, options?: InvokeOptions) => __TAURI_INVOKE<QuarantineRunView_Serialize[]>("quarantine_runs", { label }, options),
+	quarantineFileCount: (label: string, run: string, options?: InvokeOptions) => __TAURI_INVOKE<Num>("quarantine_file_count", { label, run }, options),
+	quarantineFiles: (label: string, run: string, offset: Num, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<QuarantinedFileView_Serialize[]>("quarantine_files", { label, run, offset, limit }, options),
+	quarantineRestore: (label: string, run: string, options?: InvokeOptions) => __TAURI_INVOKE<QuarantineResult>("quarantine_restore", { label, run }, options),
+	quarantineEmpty: (label: string, runs: string[], options?: InvokeOptions) => __TAURI_INVOKE<QuarantineResult>("quarantine_empty", { label, runs }, options),
 	browseChildCount: (label: string, parent: string, options?: InvokeOptions) => __TAURI_INVOKE<Num>("browse_child_count", { label, parent }, options),
 	browseChildren: (label: string, parent: string, offset: Num, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<EntryView_Serialize[]>("browse_children", { label, parent, offset, limit }, options),
 	browseSubscribe: (label: string, onChange: Channel<BrowseChange>, options?: InvokeOptions) => __TAURI_INVOKE<Num>("browse_subscribe", { label, onChange }, options),
@@ -190,7 +202,7 @@ export type BackupView_Serialize = {
 
 /**  A location's catalog changed under a browser: re-read what is shown. */
 export type BrowseChange = 
-/**  The running scan committed more entries. */
+/**  The running scan committed more entries, or a plan changed files. */
 "Changed" | 
 /**  The scan ended; nothing more will change. */
 "Finished";
@@ -439,6 +451,18 @@ export type HashStateView = "Unhashed" | "Partial" | "Verified";
 /**  A file, folder or link. */
 export type KindView = "File" | "Dir" | "Symlink" | "Other";
 
+/**  An empty folder that undoing could not remove. */
+export type LeftFolderView = {
+	path: string,
+	reason: string,
+};
+
+/**  A file that stays in quarantine. */
+export type LeftInQuarantine = {
+	path: string,
+	reason: string,
+};
+
 /**  Where a location's files live. */
 export type LocationKind = "Folder" | "Android" | "Imported" | "Foreign";
 
@@ -571,6 +595,13 @@ export type PlanHeaderView_Serialize = {
 	sides: PlanSideView[],
 };
 
+/**  What is left to apply or undo. */
+export type PlanLeft = {
+	/**  Names these numbers when the plan is applied, so nothing else is applied than was shown. */
+	token: number,
+	groups: GroupView[],
+};
+
 /**  Which rows of a comparison to plan. */
 export type PlanRowsRequest = PlanRowsRequest_Serialize | PlanRowsRequest_Deserialize;
 
@@ -603,6 +634,17 @@ export type PlanSideView = {
 /**  Where a plan is in its life. */
 export type PlanStatusView = "Draft" | "Applying" | "Applied" | "Undoing" | "Undone" | "Discarded";
 
+/**  One message about a running plan. */
+export type PlanUpdate = { type: "Started"; plan: number; mode: RunMode; 
+/**  Changes to handle. */
+actions: number; 
+/**  Bytes to copy. */
+bytes: number } | { type: "Progress"; plan: number; mode: RunMode; actions: number; bytes: number; totalActions: number; totalBytes: number; elapsedMs: number } | { type: "Finished"; plan: number; mode: RunMode; done: number; 
+/**  Changes left alone because a file was not as the plan recorded it. */
+skipped: number; failed: number; bytes: number; 
+/**  Files copied without the permissions the plan asks for. */
+withoutPermissions: number; cancelled: boolean; stopped: StoppedView[]; leftFolders: LeftFolderView[] } | { type: "Failed"; plan: number; mode: RunMode; error: ApiError };
+
 /**  A plan with its totals. */
 export type PlanView = PlanView_Serialize | PlanView_Deserialize;
 
@@ -628,6 +670,56 @@ export type PlanView_Serialize = {
 	/**  Changes left alone because a file was not as the plan recorded it. */
 	leftAlone: number,
 	failed: number,
+};
+
+/**  What restoring or deleting did. */
+export type QuarantineResult = {
+	/**  Files restored or deleted. */
+	files: number,
+	bytes: number,
+	left: LeftInQuarantine[],
+};
+
+/**  The quarantined files of one run. */
+export type QuarantineRunView = QuarantineRunView_Serialize | QuarantineRunView_Deserialize;
+
+/**  The quarantined files of one run. */
+export type QuarantineRunView_Deserialize = {
+	/**  Its name; it starts with the date and time in UTC. */
+	runId: string,
+	files: number,
+	bytes: number,
+	/**  The plan that stopped halfway and may still need the files. */
+	unfinishedPlan?: number | null,
+};
+
+/**  The quarantined files of one run. */
+export type QuarantineRunView_Serialize = {
+	/**  Its name; it starts with the date and time in UTC. */
+	runId: string,
+	files: number,
+	bytes: number,
+	/**  The plan that stopped halfway and may still need the files. */
+	unfinishedPlan: number | null,
+};
+
+/**  A file that a run moved to quarantine. */
+export type QuarantinedFileView = QuarantinedFileView_Serialize | QuarantinedFileView_Deserialize;
+
+/**  A file that a run moved to quarantine. */
+export type QuarantinedFileView_Deserialize = {
+	/**  Where it was. */
+	path: string,
+	/**  `None` if it is no longer in quarantine. */
+	size?: number | null,
+};
+
+/**  A file that a run moved to quarantine. */
+export type QuarantinedFileView_Serialize = {
+	/**  Where it was. */
+	path: string,
+	/**  `None` if it is no longer in quarantine. */
+	size: number | null,
 };
 
 /**  A recorded scan of any location. */
@@ -657,6 +749,11 @@ export type RowOrderView = {
 	by: OrderBy,
 	desc: boolean,
 };
+
+/**  What is done with a plan. */
+export type RunMode = 
+/**  Applies its ticked changes, or goes on with a run that stopped early. */
+"Apply" | "Undo";
 
 /**  One recorded scan. */
 export type ScanBrief = ScanBrief_Serialize | ScanBrief_Deserialize;
@@ -734,6 +831,12 @@ export type StatsView = {
 	bytes: number,
 	verifiedFiles: number,
 	partialFiles: number,
+};
+
+/**  A backup that was given up on. */
+export type StoppedView = {
+	label: string,
+	reason: string,
 };
 
 /**

@@ -9,6 +9,7 @@ export {
 	type MemoryBackend,
 	type MemoryComparison,
 	type MemoryPlan,
+	type MemoryRun,
 	type MemorySeed
 } from './memory';
 export {
@@ -20,6 +21,7 @@ export {
 	locationScans,
 	planActions,
 	planHeaders,
+	quarantinedFiles,
 	recentScans,
 	rowOrder,
 	scanWarnings,

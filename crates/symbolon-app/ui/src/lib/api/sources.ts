@@ -8,6 +8,7 @@ import type {
 	DuplicateSetView,
 	EntryView,
 	PlanHeaderView,
+	QuarantinedFileView,
 	RecentScanView,
 	RowOrder,
 	ScanBrief,
@@ -130,11 +131,24 @@ export function planActions(
 	};
 }
 
+/** The files that run `run` moved to the quarantine of `label`, by path, for a table. */
+export function quarantinedFiles(
+	backend: Backend,
+	label: string,
+	run: string
+): DataSource<QuarantinedFileView> {
+	return {
+		count: () => backend.quarantine.fileCount(label, run),
+		rows: (offset, limit) => backend.quarantine.files(label, run, offset, limit)
+	};
+}
+
 /** Every plan, newest first, for a table. */
-export function planHeaders(backend: Backend): DataSource<PlanHeaderView> {
+export function planHeaders(backend: Backend, changes?: ChangeHub): DataSource<PlanHeaderView> {
 	return {
 		count: () => backend.plans.count(),
-		rows: (offset, limit) => backend.plans.list(offset, limit)
+		rows: (offset, limit) => backend.plans.list(offset, limit),
+		...(changes && { subscribe: (onChange: () => void) => changes.subscribe(onChange) })
 	};
 }
 

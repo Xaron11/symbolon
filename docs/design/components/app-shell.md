@@ -2,7 +2,7 @@
 
 The frame every view sits in: a sidebar of sections, a toolbar, the view itself and a status bar.
 
-**Anatomy:** the sidebar runs down the left edge; the toolbar (`toolbar.height`) spans the rest of the top, with the section's title and, at the end, the view's actions and a button for the [command palette](command-palette.md); the view fills the remaining space and scrolls on its own, so the frame never scrolls; the status bar (`statusbar.height`) spans the bottom in the sunken surface, with activity at the start and context (such as the catalog path) in monospace at the end.
+**Anatomy:** the sidebar runs down the left edge; the toolbar (`toolbar.height`) spans the rest of the top, with the section's title and, at the end, the view's actions and a button for the [command palette](command-palette.md); the view fills the remaining space and scrolls on its own, so the frame never scrolls; the status bar (`statusbar.height`) spans the bottom in the sunken surface, with activity at the start ("Applying plan 7 — 38%", "Scanning Photos — 42%", each a link to it) and context (such as the catalog path) in monospace at the end.
 
 **Sidebar:** one link per section (Locations, Scans, Compare), each with an icon and label; the current one has the accent bar and the selected surface. Expanded it is `sidebar.width.expanded` wide and shows the [theme switch](theme-switch.md) at the bottom; collapsed (`sidebar.width.collapsed`) it shows icons only, with each label kept for screen readers and as a tooltip with its shortcut. The choice is remembered. Under a coarse pointer links grow to `control.height.touch`. Below 768px wide the sidebar becomes a bar of sections under the view _(planned: M10 Android)_.
 

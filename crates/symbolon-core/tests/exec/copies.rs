@@ -3,7 +3,7 @@ use std::io;
 use std::time::{Duration, UNIX_EPOCH};
 
 use crossbeam_channel::bounded;
-use symbolon_core::catalog::Whereabouts;
+use symbolon_core::catalog::{HashPolicy, NewLocation, Whereabouts};
 use symbolon_core::exec::{Checkpoint, ExecError, ExecEvent, Executor, Fault};
 use symbolon_core::plan::{ActionFilter, ActionStatus, PlanStatus, Selection};
 use symbolon_core::scan::{ScanError, ScanOptions, Scanner};
@@ -53,6 +53,34 @@ fn copies_are_verified_and_recorded() {
     let scan = Scanner::start(&f.catalog, "bak", ScanOptions::default()).unwrap();
     assert_eq!(scan.wait().unwrap().counts.reused_hashes, 3);
     assert_eq!(equal(&f), before);
+}
+
+/// The copy was compared with the source, so nothing has to be read again to call them equal.
+#[test]
+fn a_copied_source_keeps_its_hash() {
+    let f = Fixture::pair(&[("a", "alpha"), ("b", "beta")], &[]);
+    let lazy = NewLocation::local("lazy", f.root("src")).hash_policy(HashPolicy::Lazy);
+    f.catalog.add_location(lazy).unwrap();
+    f.scan("lazy");
+    let plan = f.plan_to(&["lazy", "bak"]);
+    // The catalog heard about a newer `b` before `b` was copied: the hash is not that file's.
+    let conn = rusqlite::Connection::open(f.root("catalog.db")).unwrap();
+    let newer = "UPDATE entries SET mtime_ns = mtime_ns + 1 WHERE path_key = 'b' AND location_id =
+                 (SELECT id FROM locations WHERE label = 'lazy')";
+    assert_eq!(conn.execute(newer, []).unwrap(), 1);
+    assert_eq!(f.apply(plan).unwrap().done, 2);
+
+    let hashed = |path: &str| -> bool {
+        conn.query_row(
+            "SELECT hash_full IS NOT NULL FROM entries JOIN locations l ON l.id = location_id
+             WHERE l.label = 'lazy' AND path_key = ?1",
+            [path],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert!(hashed("a"));
+    assert!(!hashed("b"));
 }
 
 #[test]

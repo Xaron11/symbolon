@@ -3,8 +3,11 @@
 
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
-use super::{ActionStatus, ActionTotals, FileState, PlanError, PlanId, PlanStatus, PlanTotals};
+use super::{
+    ActionStatus, ActionTotals, FileRef, FileState, PlanError, PlanId, PlanStatus, PlanTotals,
+};
 use crate::catalog::{Catalog, LocationId, now_ms};
+use crate::hash::Digest;
 use crate::pathkey::{PathEncoding, RelPath};
 use crate::source::EntryKind;
 
@@ -436,6 +439,8 @@ pub(crate) struct Effect<'a> {
     pub(crate) removed: Option<&'a RelPath>,
     /// A file that is at this path now.
     pub(crate) written: Option<(&'a RelPath, &'a FileState)>,
+    /// A source file that was read in full to write it, with the digest that this gave.
+    pub(crate) read: Option<(LocationId, &'a FileRef, &'a Digest)>,
     /// A folder that exists now.
     pub(crate) folder: Option<&'a RelPath>,
 }
@@ -471,6 +476,37 @@ fn update_entries(
     if let Some((path, new)) = effect.written {
         add_entry(conn, location, path, EntryKind::File, Some(new))?;
     }
+    if let Some((location, file, digest)) = effect.read {
+        keep_digest(conn, location, file, digest)?;
+    }
+    Ok(())
+}
+
+/// Records the digest of a file that is still listed as it was read, so that comparing it with
+/// its copy does not read it again.
+fn keep_digest(
+    conn: &Connection,
+    location: LocationId,
+    file: &FileRef,
+    digest: &Digest,
+) -> Result<(), PlanError> {
+    let Some(state) = &file.state else {
+        return Ok(());
+    };
+    conn.prepare_cached(
+        "UPDATE entries SET hash_full = ?5
+         WHERE location_id = ?1 AND rel_path_raw = ?2 AND kind = 'file' AND size = ?3
+             AND mtime_ns = ?4 AND hash_full IS NULL
+             AND (SELECT hash_algo FROM locations WHERE id = ?1) = ?6",
+    )?
+    .execute(params![
+        location.get(),
+        file.path.as_bytes(),
+        state.size,
+        state.mtime_ns,
+        digest.as_bytes(),
+        digest.algo().name(),
+    ])?;
     Ok(())
 }
 
@@ -490,7 +526,7 @@ fn store_new(
         status.name(),
         new.size,
         new.mtime_ns,
-        new.digest.as_ref().map(crate::hash::Digest::as_bytes),
+        new.digest.as_ref().map(Digest::as_bytes),
     ])?;
     Ok(())
 }
@@ -522,7 +558,7 @@ fn add_entry(
         kind.name(),
         state.map_or(0, |s| s.size),
         state.and_then(|s| s.mtime_ns),
-        digest.map(crate::hash::Digest::as_bytes),
+        digest.map(Digest::as_bytes),
         digest.map(|d| d.algo().name()),
     ])?;
     Ok(())

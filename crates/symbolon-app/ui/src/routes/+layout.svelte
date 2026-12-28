@@ -8,6 +8,7 @@
 	import { createTauriBackend, provideBackend, toApiError } from '#lib/api/index.ts';
 	import { toasts } from '#lib/feedback/toasts.svelte.ts';
 	import { createOpenComparison, provideOpenComparison } from '#lib/compare/open.svelte.ts';
+	import { createPlanRuns, providePlanRuns } from '#lib/plans/runs.svelte.ts';
 	import { createScanState, provideScans } from '#lib/scans/scans.svelte.ts';
 	import Shell from '#lib/shell/Shell.svelte';
 	import type { LayoutProps } from './$types';
@@ -24,12 +25,18 @@
 	void scans.init().catch((e: unknown) => {
 		toasts.show(`Could not follow running scans: ${toApiError(e).message}`, 'error');
 	});
+	const plans = createPlanRuns(backend);
+	providePlanRuns(plans);
+	// Plans keep running too, and one may have stopped when the app was closed.
+	void plans.init().catch((e: unknown) => {
+		toasts.show(`Could not follow running plans: ${toApiError(e).message}`, 'error');
+	});
 </script>
 
 <svelte:head>
 	<title>Symbolon</title>
 </svelte:head>
 
-<Shell pathname={page.url.pathname} navigate={(href: string) => void goto(href)} {scans}>
+<Shell pathname={page.url.pathname} navigate={(href: string) => void goto(href)} {scans} {plans}>
 	{@render children()}
 </Shell>

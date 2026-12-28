@@ -9,6 +9,7 @@
 		type BackupView,
 		type ChangeKind,
 		type PlanView,
+		type RunMode,
 		type TickRequest
 	} from '../api/index.ts';
 	import Alert from '../components/Alert/Alert.svelte';
@@ -27,6 +28,10 @@
 	import BackupCard from './BackupCard.svelte';
 	import DiscardDialog from './DiscardDialog.svelte';
 	import { cleanFolder, KINDS, planStatus, planTitle } from './kinds';
+	import RunDialog from './RunDialog.svelte';
+	import RunPanel from './RunPanel.svelte';
+	import RunResult from './RunResult.svelte';
+	import { planRuns, runVerb } from './runs.svelte';
 
 	interface Props {
 		planId: number;
@@ -36,19 +41,25 @@
 
 	let { planId, navigate }: Props = $props();
 	const api = backend();
+	const runs = planRuns();
 	const count = new Intl.NumberFormat('en-US');
 	const changes = createChangeHub();
+	/** How often a running plan is read again. */
+	const REFRESH_MS = 1000;
 
 	// null: there is no such plan.
 	let plan = $state.raw<PlanView | null | undefined>(undefined);
 	let places = $state.raw<readonly BackupView[]>([]);
 	let discarding = $state(false);
+	let runOpen = $state(false);
+	let runMode = $state<RunMode>('Apply');
 	let loadError = $state<string | undefined>(undefined);
 	let shown = $state<number | undefined>(undefined);
 	let kind = $state<ChangeKind | 'all'>('all');
 	/** Index of the backup, as text for the select. */
 	let backup = $state('all');
 	let noted = $state(false);
+	let leftAlone = $state(false);
 	let folder = $state<string | null>(null);
 	let typedFolder = $state('');
 
@@ -56,9 +67,13 @@
 		...(kind === 'all' ? {} : { kind }),
 		...(backup === 'all' ? {} : { side: Number(backup) }),
 		...(noted ? { noted } : {}),
+		...(leftAlone ? { leftAlone } : {}),
 		...(folder === null ? {} : { under: folder })
 	});
-	const readonly = $derived(plan?.header.status !== 'Draft');
+	const last = $derived(runs.last(planId));
+	const running = $derived(runs.isRunning(planId));
+	const status = $derived(plan?.header.status);
+	const readonly = $derived(running || status !== 'Draft');
 	const backups = $derived(
 		(plan?.header.sides ?? []).flatMap((side, index) =>
 			side.role === 'Backup' ? [{ side, index }] : []
@@ -83,19 +98,45 @@
 		}
 	}
 
+	// Apart from the plan, which does not wait for a sleeping drive. Without an answer the
+	// cards say nothing about it.
+	function lookForBackups() {
+		api.plans.backups(planId).then(
+			(answer) => (places = answer),
+			() => undefined
+		);
+	}
+
 	$effect(() => {
 		if (!Number.isSafeInteger(planId)) {
 			plan = null;
 			return;
 		}
 		void load();
-		// Apart from the plan, which does not wait for a sleeping drive. Without an answer the
-		// cards say nothing about it.
-		api.plans.backups(planId).then(
-			(answer) => (places = answer),
-			() => undefined
-		);
+		lookForBackups();
 	});
+
+	function reload() {
+		changes.notify();
+		void load();
+	}
+
+	// Totals of a large plan take a moment to count, and updates come up to ten times a second.
+	$effect(() => {
+		if (!running) return;
+		const timer = setInterval(reload, REFRESH_MS);
+		return () => {
+			clearInterval(timer);
+		};
+	});
+
+	$effect(() =>
+		runs.onFinished((update) => {
+			if (update.plan !== planId) return;
+			reload();
+			lookForBackups();
+		})
+	);
 
 	$effect(() => {
 		if (!plan) return;
@@ -126,8 +167,25 @@
 	function show(next: Pick<ActionFilter, 'kind' | 'noted'>, side: number) {
 		kind = next.kind ?? 'all';
 		noted = next.noted ?? false;
+		leftAlone = false;
 		backup = String(side);
 	}
+
+	function showLeftAlone() {
+		kind = 'all';
+		backup = 'all';
+		noted = false;
+		folder = null;
+		typedFolder = '';
+		leftAlone = true;
+	}
+
+	function ask(mode: RunMode) {
+		runMode = mode;
+		runOpen = true;
+	}
+
+	const nothingTicked = $derived(!plan?.groups.some((g) => g.ticked > 0));
 </script>
 
 {#if loadError}
@@ -139,28 +197,70 @@
 		{#snippet actions()}<a href="/plans">Back to Plans</a>{/snippet}
 	</EmptyState>
 {:else}
-	{const status = $derived(planStatus(plan.header.status))}
+	{const badge = $derived(
+		running && last
+			? { label: runVerb(last.mode), tone: 'accent' as const }
+			: planStatus(plan.header.status)
+	)}
 	<div class="sy-plan">
 		<Breadcrumb trail={[{ label: 'Plans', href: '/plans' }]} current="Plan {planId}" />
 		<header class="head">
 			<div class="name">
 				<h2>{planTitle(plan.header)}</h2>
-				<Badge tone={status.tone}>{status.label}</Badge>
+				<Badge tone={badge.tone}>{badge.label}</Badge>
 			</div>
 			<p class="meta">
 				Made {formatAgo(plan.header.createdMs)}.{readonly
 					? ''
 					: ' Nothing is written until you apply it.'}
 			</p>
-			{#if !readonly}
+			{#if !running}
 				<div class="actions">
-					<Button
-						onclick={() => {
-							discarding = true;
-						}}
-					>
-						Discard…
-					</Button>
+					{#if status === 'Draft'}
+						<Button
+							onclick={() => {
+								discarding = true;
+							}}
+						>
+							Discard…
+						</Button>
+						<Button
+							variant="primary"
+							disabled={nothingTicked || removed.some((s) => s.role === 'Source')}
+							onclick={() => {
+								ask('Apply');
+							}}
+						>
+							Apply…
+						</Button>
+					{:else if status === 'Applying' || status === 'Applied'}
+						<Button
+							onclick={() => {
+								ask('Undo');
+							}}
+						>
+							Undo…
+						</Button>
+						{#if status === 'Applying'}
+							<Button
+								variant="primary"
+								onclick={() => {
+									ask('Apply');
+								}}
+							>
+								Continue…
+							</Button>
+						{/if}
+					{:else if status === 'Undoing'}
+						<Button
+							variant="primary"
+							onclick={() => {
+								ask('Undo');
+							}}
+						>
+							Continue undoing…
+						</Button>
+					{/if}
 				</div>
 			{/if}
 		</header>
@@ -176,24 +276,32 @@
 				}}
 			/>
 		{/if}
-		<div class="cards">
-			{#each backups as { side, index } (index)}
-				<BackupCard
-					{side}
-					groups={plan.groups.filter((g) => g.side === index)}
-					now={places.find((p) => p.side === index)}
-					{readonly}
-					ontick={(group: ChangeKind, ticked: boolean) =>
-						void tick(
-							{ type: 'Matching', filter: { kind: group, side: index, noted: false } },
-							ticked
-						)}
-					onshow={(next: Pick<ActionFilter, 'kind' | 'noted'>) => {
-						show(next, index);
-					}}
-				/>
-			{/each}
-		</div>
+		<RunDialog bind:open={runOpen} plan={plan.header} mode={runMode} />
+		{#if running && last}
+			<RunPanel update={last} />
+		{:else}
+			{#if readonly && status !== 'Discarded'}
+				<RunResult {plan} {last} onshowleft={showLeftAlone} />
+			{/if}
+			<div class="cards">
+				{#each backups as { side, index } (index)}
+					<BackupCard
+						{side}
+						groups={plan.groups.filter((g) => g.side === index)}
+						now={places.find((p) => p.side === index)}
+						{readonly}
+						ontick={(group: ChangeKind, ticked: boolean) =>
+							void tick(
+								{ type: 'Matching', filter: { kind: group, side: index, noted: false } },
+								ticked
+							)}
+						onshow={(next: Pick<ActionFilter, 'kind' | 'noted'>) => {
+							show(next, index);
+						}}
+					/>
+				{/each}
+			</div>
+		{/if}
 		<section class="changes" aria-label="Changes of this plan">
 			<div class="filters" role="group" aria-label="Filters">
 				<Select
@@ -225,6 +333,9 @@
 					<Button variant="secondary" type="submit">Apply filter</Button>
 				</form>
 				<Checkbox label="Only what needs a look" bind:checked={noted} />
+				{#if readonly}
+					<Checkbox label="Only what was left alone" bind:checked={leftAlone} />
+				{/if}
 			</div>
 			<div class="bulk">
 				{#if !readonly}
@@ -270,6 +381,12 @@
 		display: grid;
 		grid-template-columns: 1fr auto;
 		gap: var(--sy-space-8);
+	}
+
+	/* Without buttons they would fill both columns. */
+	.name,
+	.meta {
+		grid-column: 1;
 	}
 
 	.actions {
