@@ -19,6 +19,9 @@ import type {
 	PlanHeaderView,
 	PlanLeft,
 	PlanUpdate,
+	QuarantinedFileView,
+	QuarantineResult,
+	QuarantineRunView,
 	PlanView,
 	RecentScanView,
 	RowOrder,
@@ -149,5 +152,21 @@ export interface Backend {
 		cancel(id: number): Promise<void>;
 		/** Plans that stopped early, newest first, without the running ones. */
 		unfinished(): Promise<number[]>;
+	};
+	/** What plans replaced or removed in a location. Everything here reads the location's drive. */
+	readonly quarantine: {
+		/** Newest first. */
+		runs(label: string): Promise<QuarantineRunView[]>;
+		fileCount(label: string, run: string): Promise<number>;
+		files(
+			label: string,
+			run: string,
+			offset: number,
+			limit: number
+		): Promise<QuarantinedFileView[]>;
+		/** Moves the files of a run back, unless something is at their place. */
+		restore(label: string, run: string): Promise<QuarantineResult>;
+		/** Deletes the files of these runs for good. */
+		empty(label: string, runs: string[]): Promise<QuarantineResult>;
 	};
 }

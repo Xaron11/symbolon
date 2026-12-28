@@ -102,5 +102,11 @@ export type RunMode = B.RunMode;
 export type PlanLeft = B.PlanLeft;
 /** One message about a running plan. */
 export type PlanUpdate = B.PlanUpdate;
+/** The quarantined files of one run. */
+export type QuarantineRunView = B.QuarantineRunView;
+/** A file that a run moved to quarantine. */
+export type QuarantinedFileView = B.QuarantinedFileView_Serialize;
+/** What restoring or deleting quarantined files did. */
+export type QuarantineResult = B.QuarantineResult;
 /** What went wrong in a command. */
 export type ErrorKind = B.ErrorKind;

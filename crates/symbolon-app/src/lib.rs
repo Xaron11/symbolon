@@ -9,6 +9,7 @@ mod error;
 mod locations;
 mod plan_runs;
 mod plans;
+mod quarantine;
 mod scans;
 mod sink;
 mod state;

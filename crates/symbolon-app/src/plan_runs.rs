@@ -319,7 +319,7 @@ impl AppState {
         self.run_plan(id, RunMode::Undo, options, sink)
     }
 
-    fn run_plan(
+    pub(crate) fn run_plan(
         &self,
         id: i64,
         mode: RunMode,
@@ -442,42 +442,13 @@ mod tests {
     use super::*;
     use crate::compare::{ApiFilter, CategoryName};
     use crate::error::ErrorKind;
-    use crate::plans::testing::{Fixture, fixture, fixture_of, wait_until};
+    use crate::plans::testing::{Fixture, end, fixture, fixture_of, wait_until};
     use crate::plans::{
         ActionFilterView, ChangeKind, PlanRowsRequest, PlanStatusView, TickRequest,
     };
     use crate::sink::testing::{Collect, Gone};
 
-    fn is_end(update: &PlanUpdate) -> bool {
-        matches!(
-            update,
-            PlanUpdate::Finished { .. } | PlanUpdate::Failed { .. }
-        )
-    }
-
-    /// Waits for the run's last update.
-    fn end(sink: &Collect<PlanUpdate>) -> PlanUpdate {
-        wait_until("the run ends", || sink.all().iter().any(is_end));
-        sink.all().into_iter().rfind(is_end).unwrap()
-    }
-
     impl Fixture {
-        /// Applies what is shown now, confirming every new backup.
-        fn apply(&self, plan: i64) -> Collect<PlanUpdate> {
-            let sink = Collect::default();
-            let left = self.state.plan_left(plan, RunMode::Apply).unwrap();
-            let confirmed = self.every_label();
-            self.state
-                .plan_start(plan, left.token, confirmed, Box::new(sink.clone()))
-                .unwrap();
-            sink
-        }
-
-        fn every_label(&self) -> Vec<String> {
-            let locations = self.state.catalog.locations().unwrap();
-            locations.into_iter().map(|l| l.label).collect()
-        }
-
         /// Applies slowly enough to act while it runs.
         fn apply_slowly(&self, plan: i64) -> Collect<PlanUpdate> {
             let sink = Collect::default();
@@ -494,10 +465,6 @@ mod tests {
                 .run_plan(plan, RunMode::Apply, options, Box::new(sink.clone()))
                 .unwrap();
             sink
-        }
-
-        fn read(&self, path: &str) -> Option<String> {
-            fs::read_to_string(self.dir.path().join(path)).ok()
         }
     }
 

@@ -14,6 +14,9 @@ import type {
 	LocationView,
 	PlanUpdate,
 	PlanView,
+	QuarantinedFileView,
+	QuarantineResult,
+	QuarantineRunView,
 	RecentScanView,
 	ScanUpdate,
 	SizeBucketView,
@@ -61,8 +64,18 @@ export interface MemorySeed {
 	createdPlan?: number | ApiError;
 	/** Plans that stopped early. */
 	unfinishedPlans?: number[];
+	/** Location → its quarantine, or why it cannot be read. */
+	quarantine?: Record<string, MemoryRun[] | ApiError>;
 	/** What the folder picker returns; undefined means cancelled. */
 	pickedFolder?: string;
+}
+
+/** A run in the quarantine of a location. */
+export interface MemoryRun {
+	view: QuarantineRunView;
+	files: QuarantinedFileView[];
+	/** Files that restoring or deleting leaves, with the reason. */
+	left?: QuarantineResult['left'];
 }
 
 /** A call a memory backend served, recorded for tests. */
@@ -130,6 +143,33 @@ export function createMemoryBackend(seed: MemorySeed = {}): MemoryBackend {
 		if (label !== undefined && !confirmed.includes(label))
 			throw new ApiError('NeedsConfirmation', `${label} is written to for the first time`);
 		planListeners.set(id, [onUpdate]);
+	};
+	const quarantined = (label: string) => {
+		const found = seed.quarantine?.[label] ?? [];
+		if (found instanceof ApiError) throw found;
+		return found;
+	};
+	const quarantinedRun = (label: string, id: string) => {
+		const found = quarantined(label).find((r) => r.view.runId === id);
+		if (!found) throw notFound(`run ${id}`);
+		if (found.view.unfinishedPlan !== null)
+			throw new ApiError(
+				'PlanChanged',
+				`plan ${String(found.view.unfinishedPlan)} is not finished`
+			);
+		return found;
+	};
+	/** Takes the files of `runs` out, except those that stay. */
+	const takeOut = (label: string, runs: string[]): QuarantineResult => {
+		const chosen = runs.map((id) => quarantinedRun(label, id));
+		const left = chosen.flatMap((r) => r.left ?? []);
+		if (seed.quarantine)
+			seed.quarantine[label] = quarantined(label).filter((r) => !chosen.includes(r) || r.left);
+		return {
+			files: chosen.reduce((sum, r) => sum + r.view.files, 0) - left.length,
+			bytes: chosen.reduce((sum, r) => sum + r.view.bytes, 0),
+			left
+		};
 	};
 	const page = <T>(items: readonly T[], offset: number, limit: number) =>
 		items.slice(offset, offset + limit);
@@ -419,6 +459,22 @@ export function createMemoryBackend(seed: MemorySeed = {}): MemoryBackend {
 				}),
 			unfinished: () =>
 				resolve(() => (record('plans.unfinished'), [...(seed.unfinishedPlans ?? [])]))
+		},
+		quarantine: {
+			runs: (label) =>
+				resolve(() => (record('quarantine.runs', label), quarantined(label).map((r) => r.view))),
+			fileCount: (label, run) =>
+				resolve(() => quarantined(label).find((r) => r.view.runId === run)?.files.length ?? 0),
+			files: (label, run, offset, limit) =>
+				resolve(() => {
+					record('quarantine.files', label, run, offset, limit);
+					const files = quarantined(label).find((r) => r.view.runId === run)?.files ?? [];
+					return page(files, offset, limit);
+				}),
+			restore: (label, run) =>
+				resolve(() => (record('quarantine.restore', label, run), takeOut(label, [run]))),
+			empty: (label, runs) =>
+				resolve(() => (record('quarantine.empty', label, runs), takeOut(label, runs)))
 		},
 		emitScan(label, update) {
 			latest.set(label, update);

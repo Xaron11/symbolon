@@ -116,6 +116,14 @@ export function createTauriBackend(): Backend {
 			running: () => call(commands.plansRunning()),
 			cancel: (id) => done(commands.planCancel(id)),
 			unfinished: () => call(commands.plansUnfinished())
+		},
+		quarantine: {
+			runs: (label) => call(commands.quarantineRuns(label)),
+			fileCount: (label, run) => call(commands.quarantineFileCount(label, run)),
+			files: (label, run, offset, limit) =>
+				call(commands.quarantineFiles(label, run, offset, limit)),
+			restore: (label, run) => call(commands.quarantineRestore(label, run)),
+			empty: (label, runs) => call(commands.quarantineEmpty(label, runs))
 		}
 	};
 }

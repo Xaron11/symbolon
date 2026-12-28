@@ -585,6 +585,7 @@ pub(crate) mod testing {
 
     use super::*;
     use crate::compare::{CompareRequest, SideRequest, VerifyUpdate};
+    use crate::plan_runs::{PlanUpdate, RunMode};
     use crate::sink::testing::Collect;
     use crate::state::testing::state;
 
@@ -685,6 +686,39 @@ pub(crate) mod testing {
         pub(crate) fn shown(&self, plan: i64, filter: ActionFilterView) -> Vec<ActionView> {
             self.state.plan_actions(plan, filter, 0, 100).unwrap()
         }
+
+        /// Applies what is shown now, confirming every new backup.
+        pub(crate) fn apply(&self, plan: i64) -> Collect<PlanUpdate> {
+            let sink = Collect::default();
+            let left = self.state.plan_left(plan, RunMode::Apply).unwrap();
+            let confirmed = self.every_label();
+            self.state
+                .plan_start(plan, left.token, confirmed, Box::new(sink.clone()))
+                .unwrap();
+            sink
+        }
+
+        pub(crate) fn every_label(&self) -> Vec<String> {
+            let locations = self.state.catalog.locations().unwrap();
+            locations.into_iter().map(|l| l.label).collect()
+        }
+
+        pub(crate) fn read(&self, path: &str) -> Option<String> {
+            fs::read_to_string(self.dir.path().join(path)).ok()
+        }
+    }
+
+    fn is_end(update: &PlanUpdate) -> bool {
+        matches!(
+            update,
+            PlanUpdate::Finished { .. } | PlanUpdate::Failed { .. }
+        )
+    }
+
+    /// Waits for the run's last update.
+    pub(crate) fn end(sink: &Collect<PlanUpdate>) -> PlanUpdate {
+        wait_until("the run ends", || sink.all().iter().any(is_end));
+        sink.all().into_iter().rfind(is_end).unwrap()
     }
 
     pub(crate) fn wait_until(what: &str, done: impl Fn() -> bool) {

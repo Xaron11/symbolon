@@ -58,6 +58,11 @@ export const commands = {
 	planCancel: (id: Num, options?: InvokeOptions) => __TAURI_INVOKE<null>("plan_cancel", { id }, options),
 	plansRunning: (options?: InvokeOptions) => __TAURI_INVOKE<PlanUpdate[]>("plans_running", undefined, options),
 	plansUnfinished: (options?: InvokeOptions) => __TAURI_INVOKE<Num[]>("plans_unfinished", undefined, options),
+	quarantineRuns: (label: string, options?: InvokeOptions) => __TAURI_INVOKE<QuarantineRunView_Serialize[]>("quarantine_runs", { label }, options),
+	quarantineFileCount: (label: string, run: string, options?: InvokeOptions) => __TAURI_INVOKE<Num>("quarantine_file_count", { label, run }, options),
+	quarantineFiles: (label: string, run: string, offset: Num, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<QuarantinedFileView_Serialize[]>("quarantine_files", { label, run, offset, limit }, options),
+	quarantineRestore: (label: string, run: string, options?: InvokeOptions) => __TAURI_INVOKE<QuarantineResult>("quarantine_restore", { label, run }, options),
+	quarantineEmpty: (label: string, runs: string[], options?: InvokeOptions) => __TAURI_INVOKE<QuarantineResult>("quarantine_empty", { label, runs }, options),
 	browseChildCount: (label: string, parent: string, options?: InvokeOptions) => __TAURI_INVOKE<Num>("browse_child_count", { label, parent }, options),
 	browseChildren: (label: string, parent: string, offset: Num, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<EntryView_Serialize[]>("browse_children", { label, parent, offset, limit }, options),
 	browseSubscribe: (label: string, onChange: Channel<BrowseChange>, options?: InvokeOptions) => __TAURI_INVOKE<Num>("browse_subscribe", { label, onChange }, options),
@@ -452,6 +457,12 @@ export type LeftFolderView = {
 	reason: string,
 };
 
+/**  A file that stays in quarantine. */
+export type LeftInQuarantine = {
+	path: string,
+	reason: string,
+};
+
 /**  Where a location's files live. */
 export type LocationKind = "Folder" | "Android" | "Imported" | "Foreign";
 
@@ -659,6 +670,56 @@ export type PlanView_Serialize = {
 	/**  Changes left alone because a file was not as the plan recorded it. */
 	leftAlone: number,
 	failed: number,
+};
+
+/**  What restoring or deleting did. */
+export type QuarantineResult = {
+	/**  Files restored or deleted. */
+	files: number,
+	bytes: number,
+	left: LeftInQuarantine[],
+};
+
+/**  The quarantined files of one run. */
+export type QuarantineRunView = QuarantineRunView_Serialize | QuarantineRunView_Deserialize;
+
+/**  The quarantined files of one run. */
+export type QuarantineRunView_Deserialize = {
+	/**  Its name; it starts with the date and time in UTC. */
+	runId: string,
+	files: number,
+	bytes: number,
+	/**  The plan that stopped halfway and may still need the files. */
+	unfinishedPlan?: number | null,
+};
+
+/**  The quarantined files of one run. */
+export type QuarantineRunView_Serialize = {
+	/**  Its name; it starts with the date and time in UTC. */
+	runId: string,
+	files: number,
+	bytes: number,
+	/**  The plan that stopped halfway and may still need the files. */
+	unfinishedPlan: number | null,
+};
+
+/**  A file that a run moved to quarantine. */
+export type QuarantinedFileView = QuarantinedFileView_Serialize | QuarantinedFileView_Deserialize;
+
+/**  A file that a run moved to quarantine. */
+export type QuarantinedFileView_Deserialize = {
+	/**  Where it was. */
+	path: string,
+	/**  `None` if it is no longer in quarantine. */
+	size?: number | null,
+};
+
+/**  A file that a run moved to quarantine. */
+export type QuarantinedFileView_Serialize = {
+	/**  Where it was. */
+	path: string,
+	/**  `None` if it is no longer in quarantine. */
+	size: number | null,
 };
 
 /**  A recorded scan of any location. */
