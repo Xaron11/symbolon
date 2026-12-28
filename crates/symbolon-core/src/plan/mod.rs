@@ -27,7 +27,7 @@ use crate::hash::{Digest, HashAlgo};
 use crate::pathkey::{PathEncoding, RelPath, raw_from_escaped};
 use crate::query::{Cursor, Page, PageOf, next_cursor};
 
-pub use self::build::{PlanOptions, Tick};
+pub use self::build::{PlanOptions, PlanRows, Tick};
 
 /// Errors from making, reading or editing plans.
 #[derive(Debug, thiserror::Error)]

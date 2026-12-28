@@ -30,8 +30,8 @@ use crate::scan::lock::LocationLock;
 
 pub(crate) use self::marker::read_marker;
 pub use self::quarantine::{
-    LeftFile, QuarantineRun, QuarantineSummary, empty_quarantine, quarantine_runs, restore_run,
-    unfinished_run,
+    LeftFile, QuarantineRun, QuarantineSummary, QuarantinedFile, empty_quarantine,
+    quarantine_files, quarantine_runs, restore_run, unfinished_run,
 };
 
 const EVENT_BUFFER: usize = 1024;
@@ -330,13 +330,8 @@ fn launch(
             places.push(place);
             continue;
         }
-        let Location {
-            fingerprint,
-            marker,
-            label,
-            ..
-        } = &place.location;
-        if fingerprint.is_none() && marker.is_none() && !options.confirmed.contains(label) {
+        let label = &place.location.label;
+        if needs_confirmation(&place.location) && !options.confirmed.contains(label) {
             return Err(ExecError::NeedsConfirmation {
                 label: label.clone(),
                 root: place.root,
@@ -451,6 +446,12 @@ impl Executor {
     pub fn unfinished(catalog: &Catalog) -> Result<Vec<PlanId>, ExecError> {
         Ok(Journal::open(catalog)?.unfinished()?)
     }
+}
+
+/// Whether nothing identifies `location` yet, so that applying a plan to it for the first time
+/// needs [`ExecOptions::confirmed`].
+pub fn needs_confirmation(location: &Location) -> bool {
+    location.fingerprint.is_none() && location.marker.is_none()
 }
 
 /// Free space for new files on the filesystem of `root`, in bytes; `None` if unknown.

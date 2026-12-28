@@ -212,6 +212,55 @@ pub fn quarantine_runs(root: &Path) -> Result<Vec<QuarantineRun>, ExecError> {
     })
 }
 
+/// A file that a run moved to quarantine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct QuarantinedFile {
+    /// Its original path, as the manifest has it.
+    pub path: String,
+    /// Its size; `None` if it is no longer in quarantine.
+    pub size: Option<u64>,
+}
+
+/// Up to `limit` files of a run in the location at `root`, by path, after skipping `offset`, and
+/// how many the run lists in total; `None` if there is no such run. Only the files returned are
+/// looked up on the disk.
+///
+/// # Errors
+///
+/// [`ExecError::Io`] if the quarantine cannot be read.
+pub fn quarantine_files(
+    root: &Path,
+    run_id: &str,
+    offset: u64,
+    limit: u32,
+) -> Result<Option<(Vec<QuarantinedFile>, u64)>, ExecError> {
+    let list = || -> io::Result<Option<(Vec<QuarantinedFile>, u64)>> {
+        let Some(listed) = Listed::read(root, run_id)? else {
+            return Ok(None);
+        };
+        let total = listed.paths.len() as u64;
+        let files = listed
+            .paths
+            .into_iter()
+            .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+            .take(limit as usize)
+            .map(|(text, path)| {
+                let found = path.map(|path| find(root, run_id, &path)).transpose()?;
+                Ok(QuarantinedFile {
+                    path: text,
+                    size: found.flatten().map(|(_, _, found)| found.size),
+                })
+            })
+            .collect::<io::Result<_>>()?;
+        Ok(Some((files, total)))
+    };
+    list().map_err(|source| ExecError::Io {
+        context: format!("cannot read the quarantine in {}", root.display()),
+        source,
+    })
+}
+
 /// The plan that stopped halfway and may still need the quarantined files of this run. Such a run
 /// can be neither restored nor emptied.
 ///

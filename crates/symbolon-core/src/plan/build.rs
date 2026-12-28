@@ -41,6 +41,19 @@ pub struct PlanOptions {
     pub permissions: bool,
 }
 
+/// Which rows of a comparison [`Plans::create_from`] plans.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum PlanRows {
+    /// Every row.
+    #[default]
+    All,
+    /// The rows that match a filter.
+    Matching(RowFilter),
+    /// The rows with these keys ([`Row::key`]). A file that moved away and another that took its
+    /// place share a key, and are both planned.
+    Keys(HashSet<String>),
+}
+
 impl Default for PlanOptions {
     fn default() -> Self {
         Self {
@@ -79,6 +92,22 @@ impl Plans {
         roles: &[Role],
         options: PlanOptions,
     ) -> Result<PlanId, PlanError> {
+        self.create_from(cmp, &PlanRows::All, roles, options)
+    }
+
+    /// Like [`Plans::create`], but only for some rows of the comparison. Clashes are still found
+    /// in all of it, so a file that has no place in the backup is a problem either way.
+    ///
+    /// # Errors
+    ///
+    /// Like [`Plans::create`].
+    pub fn create_from(
+        &self,
+        cmp: &Comparison,
+        rows: &PlanRows,
+        roles: &[Role],
+        options: PlanOptions,
+    ) -> Result<PlanId, PlanError> {
         let sides = self.check_sides(cmp.sides(), roles)?;
         let planner = Planner {
             sides: &sides,
@@ -103,7 +132,20 @@ impl Plans {
             "DROP TABLE IF EXISTS temp.new_actions;
              CREATE TEMP TABLE new_actions AS SELECT 0 AS rank, * FROM main.plan_actions LIMIT 0;",
         )?;
-        for_each_row(cmp, &RowFilter::default(), |row| planner.plan(&tx, row))?;
+        match rows {
+            PlanRows::All => {
+                for_each_row(cmp, &RowFilter::default(), |row| planner.plan(&tx, row))?;
+            }
+            PlanRows::Matching(filter) => {
+                for_each_row(cmp, filter, |row| planner.plan(&tx, row))?;
+            }
+            PlanRows::Keys(keys) => for_each_row(cmp, &RowFilter::default(), |row| {
+                if keys.contains(&row.key) {
+                    planner.plan(&tx, row)?;
+                }
+                Ok(())
+            })?,
+        }
         let added = tx.execute(
             "INSERT INTO main.plan_actions
                  (plan_id, seq, kind, ticked, note, src_side, src_path_raw, src_size, src_mtime_ns,

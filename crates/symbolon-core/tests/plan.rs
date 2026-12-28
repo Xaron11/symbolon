@@ -308,10 +308,10 @@ mod create {
 
     use rusqlite::{Connection, params};
     use symbolon_core::catalog::{Catalog, HashPolicy, NewLocation};
-    use symbolon_core::compare::{CompareOptions, Comparison, Side};
+    use symbolon_core::compare::{CompareOptions, Comparison, RowFilter, Side};
     use symbolon_core::pathkey::KeyOptions;
     use symbolon_core::plan::{
-        Action, ActionFilter, PlanError, PlanId, PlanOptions, Plans, Role, Tick,
+        Action, ActionFilter, PlanError, PlanId, PlanOptions, PlanRows, Plans, Role, Tick,
     };
     use symbolon_core::query::Page;
     use symbolon_core::scan::{ScanOptions, Scanner};
@@ -415,6 +415,19 @@ mod create {
         fn planned(&self, sides: &[&str], roles: &[Role]) -> Vec<String> {
             let plan = self.create(sides, roles).unwrap();
             self.actions(plan).iter().map(shape).collect()
+        }
+
+        /// What a plan from `src` to `bak` of only these rows does.
+        fn planned_rows(&self, rows: &PlanRows) -> Result<Vec<String>, PlanError> {
+            let sides = ["src", "bak"].map(Side::location);
+            let cmp = Comparison::new(&self.catalog, &sides, CompareOptions::default()).unwrap();
+            let plan = Plans::open(&self.catalog)?.create_from(
+                &cmp,
+                rows,
+                &SOURCE_TO_BACKUP,
+                PlanOptions::default(),
+            )?;
+            Ok(self.actions(plan).iter().map(shape).collect())
         }
 
         fn planned_pair(&self) -> Vec<String> {
@@ -561,6 +574,48 @@ mod create {
     fn empty_directories_are_created_but_never_removed() {
         let f = Fixture::pair(&[("d/e/", "")], &[("only-here/", "")]);
         assert_eq!(f.planned_pair(), ["+ mkdir 0:d/e -> 1:d/e"]);
+    }
+
+    fn keys(keys: &[&str]) -> PlanRows {
+        PlanRows::Keys(keys.iter().map(|&key| key.to_owned()).collect())
+    }
+
+    #[test]
+    fn only_picked_rows_are_planned() {
+        let f = Fixture::pair(&[("a", "1"), ("b", "2"), ("c", "3")], &[]);
+        assert_eq!(
+            f.planned_rows(&keys(&["b"])).unwrap(),
+            ["+ copy 0:b -> 1:b"]
+        );
+    }
+
+    #[test]
+    fn only_rows_matching_a_filter_are_planned() {
+        let f = Fixture::pair(&[("a.jpg", "1"), ("b.txt", "2")], &[]);
+        let photos = PlanRows::Matching(RowFilter::default().extension("jpg"));
+        assert_eq!(
+            f.planned_rows(&photos).unwrap(),
+            ["+ copy 0:a.jpg -> 1:a.jpg"]
+        );
+    }
+
+    #[test]
+    fn a_picked_file_below_a_clash_is_a_problem() {
+        let f = Fixture::pair(&[("x/y", "1")], &[("x", "2")]);
+        assert_eq!(
+            f.planned_rows(&keys(&["x/y"])).unwrap(),
+            ["- problem 0:x/y -> 1:x/y (kind_clash)"]
+        );
+    }
+
+    #[test]
+    fn picking_nothing_that_differs_is_nothing_to_plan() {
+        let f = Fixture::pair(&[("a", "1"), ("b", "2")], &[("a", "1")]);
+        for rows in [keys(&["a"]), keys(&[]), keys(&["gone"])] {
+            let planned = f.planned_rows(&rows);
+            assert!(matches!(planned, Err(PlanError::NothingToPlan)));
+        }
+        assert_eq!(Plans::open(&f.catalog).unwrap().total().unwrap(), 0);
     }
 
     #[test]
