@@ -17,10 +17,13 @@ import type {
 	NewLocationRequest,
 	NewPlanRequest,
 	PlanHeaderView,
+	PlanLeft,
+	PlanUpdate,
 	PlanView,
 	RecentScanView,
 	RowOrder,
 	ScanBrief,
+	RunMode,
 	ScanUpdate,
 	SizeBucketView,
 	StatsView,
@@ -126,5 +129,25 @@ export interface Backend {
 		tick(id: number, request: TickRequest, ticked: boolean): Promise<number>;
 		/** Makes a plan from an open comparison and returns its id. */
 		create(request: NewPlanRequest): Promise<number>;
+		/** What applying or undoing would do now. */
+		left(id: number, mode: RunMode): Promise<PlanLeft>;
+		/**
+		 * Applies a plan, or goes on with one that stopped early, if what is left is still what
+		 * `token` named. `confirmed` are the new backups whose folder is right.
+		 */
+		start(
+			id: number,
+			token: number,
+			confirmed: string[],
+			onUpdate: (update: PlanUpdate) => void
+		): Promise<void>;
+		undo(id: number, confirmed: string[], onUpdate: (update: PlanUpdate) => void): Promise<void>;
+		/** Follows a running plan, for a window that returned. */
+		attach(id: number, onUpdate: (update: PlanUpdate) => void): Promise<void>;
+		/** The latest update of every running plan. */
+		running(): Promise<PlanUpdate[]>;
+		cancel(id: number): Promise<void>;
+		/** Plans that stopped early, newest first, without the running ones. */
+		unfinished(): Promise<number[]>;
 	};
 }

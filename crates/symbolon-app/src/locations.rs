@@ -56,15 +56,22 @@ impl AppState {
         label: &str,
         new_label: &str,
     ) -> Result<LocationView, ApiError> {
-        let location = self
-            .scans
-            .while_idle(label, || Ok(self.catalog.rename(label, new_label)?))?;
+        let location = self.while_unused(label, || Ok(self.catalog.rename(label, new_label)?))?;
         self.location_view(&Query::open(&self.catalog)?, &location)
     }
 
     pub(crate) fn location_remove(&self, label: &str) -> Result<(), ApiError> {
+        self.while_unused(label, || Ok(self.catalog.remove_location(label)?))
+    }
+
+    /// Runs `work` while neither a scan nor a plan uses `label`.
+    fn while_unused<T>(
+        &self,
+        label: &str,
+        work: impl FnOnce() -> Result<T, ApiError>,
+    ) -> Result<T, ApiError> {
         self.scans
-            .while_idle(label, || Ok(self.catalog.remove_location(label)?))
+            .while_idle(label, || self.runs.while_unused(label, work))
     }
 
     pub(crate) fn location_set_hash_policy(

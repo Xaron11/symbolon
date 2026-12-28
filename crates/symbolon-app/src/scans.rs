@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -16,7 +16,7 @@ use symbolon_core::scan::{
 
 use crate::dto::{ScanBrief, ScanStatusView};
 use crate::error::{ApiError, ErrorKind};
-use crate::sink::Sink;
+use crate::sink::{Feed, Sink, lock};
 use crate::state::AppState;
 
 /// Least time between two progress updates of one scan; others are dropped.
@@ -27,7 +27,7 @@ pub(crate) const BROWSE_INTERVAL: Duration = Duration::from_secs(1);
 /// A location's catalog changed under a browser: re-read what is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 pub(crate) enum BrowseChange {
-    /// The running scan committed more entries.
+    /// The running scan committed more entries, or a plan changed files.
     Changed,
     /// The scan ended; nothing more will change.
     Finished,
@@ -127,12 +127,12 @@ pub(crate) struct WarningView {
 
 /// Lets progress through at most once per interval, and always when the phase changes.
 #[derive(Debug)]
-pub(crate) struct Throttle {
+pub(crate) struct Throttle<P> {
     interval: Duration,
-    last: Option<(Instant, ScanPhase)>,
+    last: Option<(Instant, P)>,
 }
 
-impl Throttle {
+impl<P: Copy + PartialEq> Throttle<P> {
     pub(crate) fn new(interval: Duration) -> Self {
         Self {
             interval,
@@ -141,7 +141,7 @@ impl Throttle {
     }
 
     /// Whether progress in `phase` at `now` should be sent; records it if so.
-    pub(crate) fn admit(&mut self, now: Instant, phase: ScanPhase) -> bool {
+    pub(crate) fn admit(&mut self, now: Instant, phase: P) -> bool {
         let admit = self.last.is_none_or(|(at, last_phase)| {
             last_phase != phase || now.duration_since(at) >= self.interval
         });
@@ -152,33 +152,14 @@ impl Throttle {
     }
 }
 
-fn millis(duration: Duration) -> u64 {
+pub(crate) fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-}
-
-/// Receivers of one scan and the last update they were sent.
-#[derive(Default)]
-struct Watchers {
-    sinks: Vec<Box<dyn Sink<ScanUpdate>>>,
-    latest: Option<ScanUpdate>,
 }
 
 struct RunningScan {
     /// Taken by the forwarding thread when the scan ends.
     handle: Mutex<Option<ScanHandle>>,
-    watchers: Mutex<Watchers>,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-impl RunningScan {
-    fn publish(&self, update: ScanUpdate) {
-        let mut watchers = lock(&self.watchers);
-        watchers.sinks.retain(|sink| sink.send(update.clone()));
-        watchers.latest = Some(update);
-    }
+    feed: Feed<ScanUpdate>,
 }
 
 type BrowseSink = Box<dyn Sink<BrowseChange>>;
@@ -240,10 +221,7 @@ impl ScanRegistry {
         let events = handle.events().clone();
         let scan = Arc::new(RunningScan {
             handle: Mutex::new(Some(handle)),
-            watchers: Mutex::new(Watchers {
-                sinks: vec![sink],
-                latest: None,
-            }),
+            feed: Feed::new(sink),
         });
         lock(&self.running).insert(label.to_owned(), Slot::Running(Arc::clone(&scan)));
 
@@ -261,24 +239,25 @@ impl ScanRegistry {
                     registry.notify_browsers(&label, BrowseChange::Changed);
                 }
                 match event {
-                    ScanEvent::Started { scan_id, .. } => scan.publish(ScanUpdate::Started {
+                    ScanEvent::Started { scan_id, .. } => scan.feed.publish(ScanUpdate::Started {
                         label: label.clone(),
                         scan_id: scan_id.get(),
                     }),
                     ScanEvent::Progress(progress)
                         if throttle.admit(Instant::now(), progress.phase) =>
                     {
-                        scan.publish(progress_update(&label, &progress, started.elapsed()));
+                        scan.feed
+                            .publish(progress_update(&label, &progress, started.elapsed()));
                     }
                     ScanEvent::Finished(summary) => {
-                        scan.publish(finished_update(&label, &summary));
+                        scan.feed.publish(finished_update(&label, &summary));
                     }
                     _ => {}
                 }
             }
             let handle = lock(&scan.handle).take();
             if let Some(Err(error)) = handle.map(ScanHandle::wait) {
-                scan.publish(ScanUpdate::Failed {
+                scan.feed.publish(ScanUpdate::Failed {
                     label: label.clone(),
                     error: error.into(),
                 });
@@ -323,7 +302,7 @@ impl ScanRegistry {
         browsers.retain(|_, sinks| !sinks.is_empty());
     }
 
-    fn notify_browsers(&self, label: &str, change: BrowseChange) {
+    pub(crate) fn notify_browsers(&self, label: &str, change: BrowseChange) {
         let mut browsers = lock(&self.browsers);
         if let Some(sinks) = browsers.get_mut(label) {
             sinks.retain(|(_, sink)| sink.send(change));
@@ -358,15 +337,7 @@ impl ScanRegistry {
         label: &str,
         sink: Box<dyn Sink<ScanUpdate>>,
     ) -> Result<(), ApiError> {
-        let scan = self.get(label)?;
-        let mut watchers = lock(&scan.watchers);
-        let keep = watchers
-            .latest
-            .clone()
-            .is_none_or(|latest| sink.send(latest));
-        if keep {
-            watchers.sinks.push(sink);
-        }
+        self.get(label)?.feed.attach(sink);
         Ok(())
     }
 
@@ -375,7 +346,7 @@ impl ScanRegistry {
         lock(&self.running)
             .values()
             .filter_map(|slot| match slot {
-                Slot::Running(scan) => lock(&scan.watchers).latest.clone(),
+                Slot::Running(scan) => scan.feed.latest(),
                 Slot::Starting => None,
             })
             .collect()

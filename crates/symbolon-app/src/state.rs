@@ -9,6 +9,7 @@ use symbolon_core::transport::android::{AndroidTransport, SystemAdb};
 
 use crate::compare::CompareRegistry;
 use crate::error::{ApiError, ErrorKind};
+use crate::plan_runs::PlanRegistry;
 use crate::scans::ScanRegistry;
 
 /// The open catalog and the work running on it; managed by Tauri as `Arc<AppState>`.
@@ -17,6 +18,7 @@ pub(crate) struct AppState {
     pub(crate) transport: Arc<dyn AndroidTransport>,
     pub(crate) scans: Arc<ScanRegistry>,
     pub(crate) comparisons: Arc<CompareRegistry>,
+    pub(crate) runs: Arc<PlanRegistry>,
 }
 
 impl AppState {
@@ -27,6 +29,7 @@ impl AppState {
             transport,
             scans: Arc::default(),
             comparisons: Arc::default(),
+            runs: Arc::default(),
         }
     }
 
@@ -38,6 +41,7 @@ impl AppState {
             transport: Arc::clone(&self.transport),
             scans: Arc::clone(&self.scans),
             comparisons: Arc::clone(&self.comparisons),
+            runs: Arc::clone(&self.runs),
         }
     }
 

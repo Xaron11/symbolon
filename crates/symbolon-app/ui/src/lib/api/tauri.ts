@@ -107,7 +107,15 @@ export function createTauriBackend(): Backend {
 			actionCount: (id, filter) => call(commands.planActionCount(id, filter)),
 			actions: (id, filter, offset, limit) => call(commands.planActions(id, filter, offset, limit)),
 			tick: (id, request, ticked) => call(commands.planTick(id, request, ticked)),
-			create: (request) => call(commands.planCreate(request))
+			create: (request) => call(commands.planCreate(request)),
+			left: (id, mode) => call(commands.planLeft(id, mode)),
+			start: (id, token, confirmed, onUpdate) =>
+				done(commands.planStart(id, token, confirmed, channel(onUpdate))),
+			undo: (id, confirmed, onUpdate) => done(commands.planUndo(id, confirmed, channel(onUpdate))),
+			attach: (id, onUpdate) => done(commands.planAttach(id, channel(onUpdate))),
+			running: () => call(commands.plansRunning()),
+			cancel: (id) => done(commands.planCancel(id)),
+			unfinished: () => call(commands.plansUnfinished())
 		}
 	};
 }

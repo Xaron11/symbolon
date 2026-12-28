@@ -96,5 +96,11 @@ export type TickRequest = B.TickRequest_Deserialize;
 export type PlanRowsRequest = B.PlanRowsRequest_Deserialize;
 /** The Make a plan dialog. */
 export type NewPlanRequest = B.NewPlanRequest_Deserialize;
+/** Whether a plan is applied or undone. */
+export type RunMode = B.RunMode;
+/** What is left to apply or undo. */
+export type PlanLeft = B.PlanLeft;
+/** One message about a running plan. */
+export type PlanUpdate = B.PlanUpdate;
 /** What went wrong in a command. */
 export type ErrorKind = B.ErrorKind;

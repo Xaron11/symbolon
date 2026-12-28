@@ -12,6 +12,7 @@ import type {
 	EntryView,
 	ExtensionView,
 	LocationView,
+	PlanUpdate,
 	PlanView,
 	RecentScanView,
 	ScanUpdate,
@@ -58,6 +59,8 @@ export interface MemorySeed {
 	plans?: MemoryPlan[];
 	/** What making a plan does: the new id, or an error. */
 	createdPlan?: number | ApiError;
+	/** Plans that stopped early. */
+	unfinishedPlans?: number[];
 	/** What the folder picker returns; undefined means cancelled. */
 	pickedFolder?: string;
 }
@@ -76,6 +79,8 @@ export interface MemoryBackend extends Backend {
 	emitScan(label: string, update: ScanUpdate): void;
 	/** Sends `update` to the opener of comparison `id`; `ResultsChanged` also updates its totals. */
 	emitVerify(id: number, update: VerifyUpdate): void;
+	/** Sends an update to everyone following plan `id`; an end stops the run. */
+	emitPlan(id: number, update: PlanUpdate): void;
 	/** Sends `change` to the browsers of `label`. */
 	emitBrowse(label: string, change: BrowseChange): void;
 }
@@ -113,6 +118,18 @@ export function createMemoryBackend(seed: MemorySeed = {}): MemoryBackend {
 		if (found.view.header.status !== 'Draft')
 			throw new ApiError('PlanChanged', `plan ${String(id)} can no longer be changed`);
 		return found;
+	};
+	const planListeners = new Map<number, ((update: PlanUpdate) => void)[]>();
+	const latestPlan = new Map<number, PlanUpdate>();
+	/** Plan → the token its numbers were last shown with. */
+	const shownPlans = new Map<number, number>();
+	const run = (id: number, confirmed: string[], onUpdate: (update: PlanUpdate) => void) => {
+		const { view, backups = [] } = plan(id);
+		const fresh = backups.find((b) => b.state.type === 'FirstTime');
+		const label = fresh && view.header.sides[fresh.side]?.label;
+		if (label !== undefined && !confirmed.includes(label))
+			throw new ApiError('NeedsConfirmation', `${label} is written to for the first time`);
+		planListeners.set(id, [onUpdate]);
 	};
 	const page = <T>(items: readonly T[], offset: number, limit: number) =>
 		items.slice(offset, offset + limit);
@@ -365,7 +382,43 @@ export function createMemoryBackend(seed: MemorySeed = {}): MemoryBackend {
 					record('plans.create', request);
 					if (seed.createdPlan instanceof ApiError) throw seed.createdPlan;
 					return seed.createdPlan ?? 1;
-				})
+				}),
+			left: (id, mode) =>
+				resolve(() => {
+					record('plans.left', id, mode);
+					const token = nextId++;
+					shownPlans.set(id, token);
+					const groups = plan(id).view.groups.filter((g) => g.ticked > 0);
+					return structuredClone({ token, groups });
+				}),
+			start: (id, token, confirmed, onUpdate) =>
+				resolve(() => {
+					record('plans.start', id, token, confirmed);
+					if (shownPlans.get(id) !== token)
+						throw new ApiError('PlanChanged', `plan ${String(id)} changed since it was shown`);
+					run(id, confirmed, onUpdate);
+				}),
+			undo: (id, confirmed, onUpdate) =>
+				resolve(() => {
+					record('plans.undo', id, confirmed);
+					run(id, confirmed, onUpdate);
+				}),
+			attach: (id, onUpdate) =>
+				resolve(() => {
+					record('plans.attach', id);
+					const listeners = planListeners.get(id);
+					if (!listeners) throw notFound(`run of plan ${String(id)}`);
+					listeners.push(onUpdate);
+					const last = latestPlan.get(id);
+					if (last) onUpdate(last);
+				}),
+			running: () => resolve(() => (record('plans.running'), [...latestPlan.values()])),
+			cancel: (id) =>
+				resolve(() => {
+					record('plans.cancel', id);
+				}),
+			unfinished: () =>
+				resolve(() => (record('plans.unfinished'), [...(seed.unfinishedPlans ?? [])]))
 		},
 		emitScan(label, update) {
 			latest.set(label, update);
@@ -380,6 +433,15 @@ export function createMemoryBackend(seed: MemorySeed = {}): MemoryBackend {
 				seed.comparison.summary = update.summary;
 			}
 			open.get(id)?.(update);
+		},
+		emitPlan(id, update) {
+			const listeners = planListeners.get(id) ?? [];
+			const ended = update.type === 'Finished' || update.type === 'Failed';
+			if (ended) {
+				planListeners.delete(id);
+				latestPlan.delete(id);
+			} else latestPlan.set(id, update);
+			for (const listener of listeners) listener(update);
 		},
 		emitBrowse(label, change) {
 			for (const listener of browsers.get(label) ?? []) listener(change);
