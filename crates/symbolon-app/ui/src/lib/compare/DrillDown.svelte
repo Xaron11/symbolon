@@ -8,6 +8,7 @@
 		type CompareRowView,
 		type TreeNodeView
 	} from '../api/index.ts';
+	import Button from '../components/Button/Button.svelte';
 	import DataTable, { type Column } from '../components/DataTable/DataTable.svelte';
 	import TreeView from '../components/TreeView/TreeView.svelte';
 	import { formatBytes } from '../format';
@@ -76,6 +77,16 @@
 		{ id: 'modified', header: 'Modified', cell: modified, mono: true, width: 100 }
 	]);
 
+	// Picked rows go into a plan, which needs another side and a difference.
+	const check = {
+		label: (r: CompareRowView) => `Pick ${r.display}`,
+		state: (r: CompareRowView) =>
+			r.category === 'identical' ? undefined : session.picked.has(r.key),
+		toggle: (r: CompareRowView) => {
+			session.togglePick(r.key);
+		}
+	};
+
 	const nodeAside = (node: TreeNodeView) =>
 		node.folder
 			? `${count.format(node.matchingRows)} files · ${formatBytes(node.matchingBytes)}`
@@ -93,19 +104,39 @@
 
 <section class="sy-drill-down" aria-label="Rows">
 	<FilterChips {session} />
-	<div class="switch" role="radiogroup" aria-label="View">
-		{#each [{ value: 'list', label: 'List' }, { value: 'tree', label: 'Tree' }] as const as option (option.value)}
-			<button
-				type="button"
-				role="radio"
-				aria-checked={view === option.value}
-				onclick={() => {
-					view = option.value;
-				}}
-			>
-				{option.label}
-			</button>
-		{/each}
+	<div class="bar">
+		<div class="switch" role="radiogroup" aria-label="View">
+			{#each [{ value: 'list', label: 'List' }, { value: 'tree', label: 'Tree' }] as const as option (option.value)}
+				<button
+					type="button"
+					role="radio"
+					aria-checked={view === option.value}
+					onclick={() => {
+						view = option.value;
+					}}
+				>
+					{option.label}
+				</button>
+			{/each}
+		</div>
+		{#if session.picked.size > 0}
+			<div class="picked">
+				<span role="status">
+					{session.picked.size === 1
+						? '1 row picked'
+						: `${count.format(session.picked.size)} rows picked`}
+				</span>
+				<Button
+					size="sm"
+					variant="ghost"
+					onclick={() => {
+						session.clearPicks();
+					}}
+				>
+					Clear
+				</Button>
+			</div>
+		{/if}
 	</div>
 	<!-- Escape closes the panel before the list or tree sees it. -->
 	<div
@@ -126,6 +157,7 @@
 						<DataTable
 							source={comparisonRows(api, session.id, session.filter, session.changes)}
 							{columns}
+							{...session.sides.length > 1 ? { check } : {}}
 							label="Rows"
 							empty="Nothing matches the filters."
 							onopen={(row: CompareRowView) => (selected = row)}
@@ -162,10 +194,24 @@
 		gap: var(--sy-space-12);
 	}
 
+	.bar,
+	.picked {
+		display: flex;
+		align-items: center;
+		gap: var(--sy-space-12);
+	}
+
+	.bar {
+		min-height: var(--sy-control-height-md);
+	}
+
+	.picked {
+		color: var(--sy-color-text-secondary);
+	}
+
 	/* A segmented control: one outlined group, the chosen segment raised. */
 	.switch {
 		display: inline-flex;
-		align-self: flex-start;
 		padding: var(--sy-space-2);
 		border: var(--sy-border-width-default) solid var(--sy-color-border-strong);
 		border-radius: var(--sy-control-radius);
@@ -196,7 +242,7 @@
 
 	.body {
 		display: grid;
-		grid-template-columns: 1fr;
+		grid-template-columns: minmax(0, 1fr);
 		gap: var(--sy-space-12);
 	}
 

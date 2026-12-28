@@ -16,6 +16,7 @@ While text is being typed (in a field, or during IME composition), only chords w
 | `Ctrl+1`, `g l` | Go to Locations                |
 | `Ctrl+2`, `g s` | Go to Scans                    |
 | `Ctrl+3`, `g c` | Go to Compare                  |
+| `Ctrl+4`, `g p` | Go to Plans                    |
 | `Ctrl+B`        | Collapse or expand the sidebar |
 
 ## In tables and trees

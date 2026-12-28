@@ -2,7 +2,7 @@
 
 use tauri_specta::{Builder, collect_commands};
 
-use crate::commands::{browse, compare, locations, scans};
+use crate::commands::{browse, compare, locations, plans, scans};
 
 /// Every command the frontend can call.
 pub(crate) fn builder() -> Builder<tauri::Wry> {
@@ -42,6 +42,15 @@ pub(crate) fn builder() -> Builder<tauri::Wry> {
         compare::compare_size_histogram,
         compare::compare_duplicates,
         compare::compare_duplicate_totals,
+        plans::plans_list,
+        plans::plans_count,
+        plans::plan_get,
+        plans::plan_backups,
+        plans::plan_discard,
+        plans::plan_action_count,
+        plans::plan_actions,
+        plans::plan_tick,
+        plans::plan_create,
         browse::browse_child_count,
         browse::browse_children,
         browse::browse_subscribe,

@@ -135,3 +135,4 @@ Every value the interface uses, as CSS custom properties. The source is platform
 | `--sy-stat-tile-min-width`     | `104px` | Least width of a stat tile; six fit beside the expanded sidebar at 960px |
 | `--sy-detail-width`            | `360px` | Width of the side panel that shows one row's details                     |
 | `--sy-picker-options-width`    | `320px` | Width of the comparison options beside the location cards                |
+| `--sy-plan-card-min-width`     | `320px` | Least width of a backup's card in a plan's review                        |

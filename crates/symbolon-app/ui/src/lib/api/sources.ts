@@ -1,10 +1,13 @@
 import type { DataSource, SortSpec, TreeSource } from '../data/source';
 import type { Backend } from './backend';
 import type {
+	ActionFilter,
+	ActionView,
 	ApiFilter,
 	CompareRowView,
 	DuplicateSetView,
 	EntryView,
+	PlanHeaderView,
 	RecentScanView,
 	RowOrder,
 	ScanBrief,
@@ -110,6 +113,28 @@ export function recentScans(backend: Backend): DataSource<RecentScanView> {
 	return {
 		count: () => backend.scans.recentCount(),
 		rows: (offset, limit) => backend.scans.recent(offset, limit)
+	};
+}
+
+/** The changes of plan `id` matching `filter`, for a table; `changes` signals ticks and progress. */
+export function planActions(
+	backend: Backend,
+	id: number,
+	filter: ActionFilter,
+	changes?: ChangeHub
+): DataSource<ActionView> {
+	return {
+		count: () => backend.plans.actionCount(id, filter),
+		rows: (offset, limit) => backend.plans.actions(id, filter, offset, limit),
+		...(changes && { subscribe: (onChange: () => void) => changes.subscribe(onChange) })
+	};
+}
+
+/** Every plan, newest first, for a table. */
+export function planHeaders(backend: Backend): DataSource<PlanHeaderView> {
+	return {
+		count: () => backend.plans.count(),
+		rows: (offset, limit) => backend.plans.list(offset, limit)
 	};
 }
 

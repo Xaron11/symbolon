@@ -721,6 +721,27 @@ impl CompareRegistry {
         Ok(read(&reading)?)
     }
 
+    /// Whether comparison `id` is being verified.
+    pub(crate) fn is_verifying(&self, id: u32) -> Result<bool, ApiError> {
+        Ok(lock(&self.get(id)?.verifying).running)
+    }
+
+    /// Runs `work` on comparison `id` as it is shown, unless it is being verified: files that
+    /// are still to be hashed would count as undecided.
+    pub(crate) fn verified<T>(
+        &self,
+        id: u32,
+        work: impl FnOnce(&Comparison) -> T,
+    ) -> Result<T, ApiError> {
+        if self.is_verifying(id)? {
+            return Err(ApiError::new(
+                ErrorKind::InvalidInput,
+                "Wait until the comparison is verified, or cancel the verification.",
+            ));
+        }
+        self.read(id, |comparison| Ok(work(comparison)))
+    }
+
     pub(crate) fn verify(&self, id: u32) -> Result<(), ApiError> {
         spawn_verify(&self.get(id)?);
         Ok(())

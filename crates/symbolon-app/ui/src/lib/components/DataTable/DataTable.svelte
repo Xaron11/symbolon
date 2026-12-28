@@ -16,6 +16,17 @@
 		/** A short flat badge after the text, such as "Latest". */
 		badge?: (row: R) => string | undefined;
 	}
+
+	/** A leading column of checkboxes, for rows that are ticked by what they are, not by position. */
+	export interface RowCheck<R> {
+		/** Accessible name of a row's checkbox. */
+		label: (row: R) => string;
+		/** Undefined for a row without a checkbox. */
+		state: (row: R) => boolean | undefined;
+		toggle: (row: R) => void;
+		/** Shows the ticks without letting anyone change them. */
+		disabled?: boolean;
+	}
 </script>
 
 <script lang="ts" generics="Row">
@@ -41,6 +52,8 @@
 		fit?: boolean;
 		/** Rows lead somewhere (a scan, a location): one click opens them, not two. */
 		openOnClick?: boolean;
+		/** Adds checkboxes; Space and x then tick the active row instead of selecting it. */
+		check?: RowCheck<Row>;
 		onopen?: (row: Row, index: number) => void;
 		/** Called when someone moves to another row (a click or the keys). */
 		onactive?: (row: Row, index: number) => void;
@@ -54,6 +67,7 @@
 		empty = 'Nothing here.',
 		fit = false,
 		openOnClick = false,
+		check,
 		onopen,
 		onactive
 	}: Props = $props();
@@ -76,15 +90,20 @@
 	// Header and rows share one track list and one least width, so columns line up and a long
 	// value is cut with an ellipsis instead of widening its row.
 	const flexMin = 'var(--sy-table-column-min)';
+	// The checkbox cell is square.
+	const checkWidth = 'var(--sy-table-row-height)';
 	const template = $derived(
-		columns
-			.map((c) => (c.width === undefined ? `minmax(${flexMin}, 1fr)` : `${String(c.width)}px`))
-			.join(' ')
+		[
+			...(check ? [checkWidth] : []),
+			...columns.map((c) =>
+				c.width === undefined ? `minmax(${flexMin}, 1fr)` : `${String(c.width)}px`
+			)
+		].join(' ')
 	);
 	const minWidth = $derived(
 		`calc(${String(columns.reduce((sum, c) => sum + (c.width ?? 0), 0))}px + ${String(
 			columns.filter((c) => c.width === undefined).length
-		)} * ${flexMin})`
+		)} * ${flexMin}${check ? ` + ${checkWidth}` : ''})`
 	);
 	const total = $derived(rows.count ?? 0);
 	const visibleRows = $derived(Math.max(1, Math.floor(height / rowHeight)));
@@ -123,6 +142,16 @@
 		}
 	}
 
+	/** Makes a clicked row the active one; keys keep acting on the grid. */
+	function activate(index: number) {
+		active = index;
+		chosen = true;
+		columnCursor = false;
+		grid?.focus();
+		const row = rows.rows[index - rows.start];
+		if (row !== undefined) onactive?.(row, index);
+	}
+
 	function onAction(action: Action) {
 		if (action.startsWith('list.')) chosen = true;
 		switch (action) {
@@ -159,6 +188,12 @@
 				columnCursor = true;
 				break;
 			case 'list.toggleSelect': {
+				if (check) {
+					const row = rows.rows[active - rows.start];
+					if (row !== undefined && !check.disabled && check.state(row) !== undefined)
+						check.toggle(row);
+					break;
+				}
 				const next = new SvelteSet(selection);
 				if (next.has(active)) next.delete(active);
 				else next.add(active);
@@ -186,6 +221,7 @@
 			case 'nav.locations':
 			case 'nav.scans':
 			case 'nav.compare':
+			case 'nav.plans':
 			case 'sidebar.toggle':
 				forwardGlobal?.(action);
 				break;
@@ -232,8 +268,8 @@
 		role="grid"
 		aria-label={label}
 		aria-rowcount={total + 1}
-		aria-colcount={columns.length}
-		aria-multiselectable="true"
+		aria-colcount={columns.length + (check ? 1 : 0)}
+		aria-multiselectable={check ? undefined : 'true'}
 		data-open-on-click={openOnClick || undefined}
 		aria-activedescendant={activeLoaded
 			? `${id}-r${String(active)}-c${String(activeColumn)}`
@@ -260,6 +296,9 @@
 				style:grid-template-columns={template}
 				style:min-width={minWidth}
 			>
+				{#if check}
+					<div class="cell" role="columnheader"><span class="sy-visually-hidden">Ticked</span></div>
+				{/if}
 				{#each columns as column (column.id)}
 					<div
 						class={['cell', { end: column.align === 'end' }]}
@@ -293,22 +332,48 @@
 						class={['row', { active: index === active, marked: chosen && index === active }]}
 						role="row"
 						aria-rowindex={index + 2}
-						aria-selected={selection.has(index)}
+						aria-selected={check ? undefined : selection.has(index)}
 						style:transform="translateY({String(index * rowHeight)}px)"
 						style:grid-template-columns={template}
 						style:min-width={minWidth}
 						onclick={() => {
-							active = index;
-							chosen = true;
-							columnCursor = false;
-							grid?.focus();
-							if (row !== undefined) onactive?.(row, index);
+							activate(index);
 							if (openOnClick && row !== undefined) onopen?.(row, index);
 						}}
 						ondblclick={() => {
 							if (!openOnClick && row !== undefined) onopen?.(row, index);
 						}}
 					>
+						{#if check}
+							{const ticked = $derived(row === undefined ? undefined : check.state(row))}
+							<!-- svelte-ignore a11y_click_events_have_key_events, a11y_interactive_supports_focus -->
+							<div
+								class="cell check"
+								role="gridcell"
+								onclick={(event) => {
+									event.stopPropagation();
+									activate(index);
+								}}
+								ondblclick={(event) => {
+									event.stopPropagation();
+								}}
+							>
+								{#if row !== undefined && ticked !== undefined}
+									<input
+										type="checkbox"
+										tabindex="-1"
+										aria-label={check.label(row)}
+										checked={ticked}
+										disabled={check.disabled}
+										onchange={(event) => {
+											check.toggle(row);
+											// It shows the row's state, which may change later or not at all.
+											event.currentTarget.checked = check.state(row) ?? false;
+										}}
+									/>
+								{/if}
+							</div>
+						{/if}
 						{#each columns as column, c (column.id)}
 							{const text = $derived(row === undefined ? '' : column.cell(row))}
 							{const marker = $derived(row === undefined ? undefined : column.marker?.(row))}
@@ -446,6 +511,19 @@
 		min-width: 0;
 		align-items: center;
 		padding: 0 var(--sy-space-8);
+	}
+
+	.check {
+		justify-content: center;
+		padding: 0;
+		cursor: default;
+	}
+
+	.check input {
+		width: var(--sy-icon-size-md);
+		height: var(--sy-icon-size-md);
+		margin: 0;
+		accent-color: var(--sy-color-accent-default);
 	}
 
 	.truncate {

@@ -42,6 +42,15 @@ export const commands = {
 	compareSizeHistogram: (id: number, filter: ApiFilter_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SizeBucketView_Serialize[]>("compare_size_histogram", { id, filter }, options),
 	compareDuplicates: (id: number, side: number, offset: Num, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<DuplicateSetView_Serialize[]>("compare_duplicates", { id, side, offset, limit }, options),
 	compareDuplicateTotals: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<DuplicateTotalsView[]>("compare_duplicate_totals", { id }, options),
+	plansList: (offset: Num, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<PlanHeaderView_Serialize[]>("plans_list", { offset, limit }, options),
+	plansCount: (options?: InvokeOptions) => __TAURI_INVOKE<Num>("plans_count", undefined, options),
+	planGet: (id: Num, options?: InvokeOptions) => __TAURI_INVOKE<PlanView_Serialize>("plan_get", { id }, options),
+	planBackups: (id: Num, options?: InvokeOptions) => __TAURI_INVOKE<BackupView_Serialize[]>("plan_backups", { id }, options),
+	planDiscard: (id: Num, options?: InvokeOptions) => __TAURI_INVOKE<null>("plan_discard", { id }, options),
+	planActionCount: (id: Num, filter: ActionFilterView_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Num>("plan_action_count", { id, filter }, options),
+	planActions: (id: Num, filter: ActionFilterView_Deserialize, offset: Num, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<ActionView_Serialize[]>("plan_actions", { id, filter, offset, limit }, options),
+	planTick: (id: Num, request: TickRequest_Deserialize, ticked: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Num>("plan_tick", { id, request, ticked }, options),
+	planCreate: (request: NewPlanRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Num>("plan_create", { request }, options),
 	browseChildCount: (label: string, parent: string, options?: InvokeOptions) => __TAURI_INVOKE<Num>("browse_child_count", { label, parent }, options),
 	browseChildren: (label: string, parent: string, offset: Num, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<EntryView_Serialize[]>("browse_children", { label, parent, offset, limit }, options),
 	browseSubscribe: (label: string, onChange: Channel<BrowseChange>, options?: InvokeOptions) => __TAURI_INVOKE<Num>("browse_subscribe", { label, onChange }, options),
@@ -49,6 +58,75 @@ export const commands = {
 };
 
 /* Types */
+/**  Which changes to show; unset fields match everything. */
+export type ActionFilterView = ActionFilterView_Serialize | ActionFilterView_Deserialize;
+
+/**  Which changes to show; unset fields match everything. */
+export type ActionFilterView_Deserialize = {
+	kind?: ChangeKind | null,
+	side?: number | null,
+	/**  Only this path key in the backup's location and what is beneath it. */
+	under?: string | null,
+	/**  Only changes that need a look, or only those that do not. */
+	noted?: boolean | null,
+	ticked?: boolean | null,
+	/**  Only changes that were skipped or failed. */
+	leftAlone?: boolean,
+};
+
+/**  Which changes to show; unset fields match everything. */
+export type ActionFilterView_Serialize = {
+	kind: ChangeKind | null,
+	side: number | null,
+	/**  Only this path key in the backup's location and what is beneath it. */
+	under: string | null,
+	/**  Only changes that need a look, or only those that do not. */
+	noted: boolean | null,
+	ticked: boolean | null,
+	/**  Only changes that were skipped or failed. */
+	leftAlone: boolean,
+};
+
+/**  How far a change got; the steps in between count as running. */
+export type ActionStatusView = "Planned" | "Running" | "Done" | "Skipped" | "Failed" | "Undone";
+
+/**  One change of a plan. */
+export type ActionView = ActionView_Serialize | ActionView_Deserialize;
+
+/**  One change of a plan. */
+export type ActionView_Deserialize = {
+	id: number,
+	kind: ChangeKind,
+	ticked: boolean,
+	note?: NoteView | null,
+	status: ActionStatusView,
+	side: number,
+	/**  Path key in the backup's location. */
+	path: string,
+	/**  Where a moved file is now. */
+	from?: string | null,
+	size?: number | null,
+	/**  Why it was left alone or failed. */
+	detail?: string | null,
+};
+
+/**  One change of a plan. */
+export type ActionView_Serialize = {
+	id: number,
+	kind: ChangeKind,
+	ticked: boolean,
+	note: NoteView | null,
+	status: ActionStatusView,
+	side: number,
+	/**  Path key in the backup's location. */
+	path: string,
+	/**  Where a moved file is now. */
+	from: string | null,
+	size: number | null,
+	/**  Why it was left alone or failed. */
+	detail: string | null,
+};
+
 /**  A failed command: rejected promises in the frontend carry this. */
 export type ApiError = {
 	kind: ErrorKind,
@@ -76,6 +154,38 @@ export type ApiFilter_Serialize = {
 	maxSize: Num | null,
 	/**  Exactly these sides (indices into the comparison's sides) hold the row. */
 	presence: number[] | null,
+};
+
+/**  Whether a side of a plan can be read or written now. */
+export type BackupState = { type: "Ready" } | 
+/**  A backup that nothing identifies yet: people have to say that it is the right folder. */
+{ type: "FirstTime" } | { type: "NotHere"; status: LocationStatus } | 
+/**  Its location was removed from the catalog. */
+{ type: "Removed" };
+
+/**  Where a side of a plan is now. */
+export type BackupView = BackupView_Serialize | BackupView_Deserialize;
+
+/**  Where a side of a plan is now. */
+export type BackupView_Deserialize = {
+	/**  Index into the plan's sides. */
+	side: number,
+	/**  Its folder, when it is here. */
+	root?: string | null,
+	state: BackupState,
+	/**  Free space on a backup, when it is known. */
+	freeBytes?: number | null,
+};
+
+/**  Where a side of a plan is now. */
+export type BackupView_Serialize = {
+	/**  Index into the plan's sides. */
+	side: number,
+	/**  Its folder, when it is here. */
+	root: string | null,
+	state: BackupState,
+	/**  Free space on a backup, when it is known. */
+	freeBytes: number | null,
 };
 
 /**  A location's catalog changed under a browser: re-read what is shown. */
@@ -123,6 +233,13 @@ export type CellView_Serialize = {
 	hashState: HashStateView,
 	digestShort: string | null,
 };
+
+/**  What a change does to the backup, in the words of the review. */
+export type ChangeKind = "NewFolder" | "New" | "Changed" | "Moved" | 
+/**  A file only the backup has, which goes to its quarantine. */
+"Extra" | 
+/**  Nothing is done; a person has to look. */
+"Problem";
 
 /**  An opened comparison. */
 export type CompareOpened = CompareOpened_Serialize | CompareOpened_Deserialize;
@@ -274,7 +391,13 @@ export type EntryView_Serialize = {
 /**  What went wrong, for screens to react to; the message says it in words. */
 export type ErrorKind = "NotFound" | "AlreadyExists" | "AlreadyScanning" | "Moved" | "Ambiguous" | "OtherDevice" | 
 /**  A folder or phone that cannot be reached right now. */
-"Unavailable" | "DeviceNotReady" | "AlgorithmMismatch" | "NotScannable" | "InvalidInput" | "Io" | "Internal";
+"Unavailable" | "DeviceNotReady" | "AlgorithmMismatch" | "NotScannable" | "InvalidInput" | 
+/**  A backup is written to for the first time, and nothing says that it is the right folder. */
+"NeedsConfirmation" | 
+/**  The plan is not as it was shown, or can no longer be changed. */
+"PlanChanged" | 
+/**  Nothing differs, or nothing is left of a plan. */
+"NothingToDo" | "Io" | "Internal";
 
 /**  Rows and bytes of one extension; no extension means all the others together. */
 export type ExtensionView = ExtensionView_Serialize | ExtensionView_Deserialize;
@@ -291,6 +414,20 @@ export type ExtensionView_Serialize = {
 	extension: string | null,
 	rows: number,
 	bytes: number,
+};
+
+/**  The changes of one kind on one backup. */
+export type GroupView = {
+	/**  Index of the backup into the plan's sides. */
+	side: number,
+	kind: ChangeKind,
+	actions: number,
+	bytes: number,
+	ticked: number,
+	tickedBytes: number,
+	/**  Changes that need a look before they are ticked. */
+	noted: number,
+	notedTicked: number,
 };
 
 /**  When to hash a location's files. */
@@ -365,6 +502,34 @@ export type NewLocationRequest_Serialize = {
 	ignorePatterns: string[],
 };
 
+/**  The Make a plan dialog. */
+export type NewPlanRequest = NewPlanRequest_Serialize | NewPlanRequest_Deserialize;
+
+/**  The Make a plan dialog. */
+export type NewPlanRequest_Deserialize = {
+	/**  The open comparison to plan from. */
+	comparison: number,
+	/**  One for each side of the comparison. */
+	roles: RoleView[],
+	rows: PlanRowsRequest_Deserialize,
+	/**  Copy the permissions of the source files too. */
+	permissions: boolean,
+};
+
+/**  The Make a plan dialog. */
+export type NewPlanRequest_Serialize = {
+	/**  The open comparison to plan from. */
+	comparison: number,
+	/**  One for each side of the comparison. */
+	roles: RoleView[],
+	rows: PlanRowsRequest_Serialize,
+	/**  Copy the permissions of the source files too. */
+	permissions: boolean,
+};
+
+/**  Why a change needs a look, or what the problem is. */
+export type NoteView = "BackupNewer" | "BackupEdited" | "KindClash" | "Collision" | "Unverified" | "Symlink" | "SeveralMatches" | "SourceUnread";
+
 /**
  *  A 64-bit integer crossing the bridge as a JavaScript `number` (exact up to 2^53): counts,
  *  offsets and ids in command arguments and results.
@@ -382,6 +547,88 @@ export type OnlyInTotals = {
 
 /**  What to sort rows by. */
 export type OrderBy = "Path" | "Size";
+
+/**  A plan as a list shows it. */
+export type PlanHeaderView = PlanHeaderView_Serialize | PlanHeaderView_Deserialize;
+
+/**  A plan as a list shows it. */
+export type PlanHeaderView_Deserialize = {
+	id: number,
+	status: PlanStatusView,
+	createdMs: number,
+	/**  When it was applied or undone. */
+	finishedMs?: number | null,
+	sides: PlanSideView[],
+};
+
+/**  A plan as a list shows it. */
+export type PlanHeaderView_Serialize = {
+	id: number,
+	status: PlanStatusView,
+	createdMs: number,
+	/**  When it was applied or undone. */
+	finishedMs: number | null,
+	sides: PlanSideView[],
+};
+
+/**  Which rows of a comparison to plan. */
+export type PlanRowsRequest = PlanRowsRequest_Serialize | PlanRowsRequest_Deserialize;
+
+/**  Which rows of a comparison to plan. */
+export type PlanRowsRequest_Deserialize = { type: "All" } | 
+/**  The rows a filter shows. */
+{ type: "Matching"; filter: ApiFilter_Deserialize } | 
+/**  Picked rows, by key. */
+{ type: "Keys"; keys: string[] };
+
+/**  Which rows of a comparison to plan. */
+export type PlanRowsRequest_Serialize = { type: "All" } | 
+/**  The rows a filter shows. */
+{ type: "Matching"; filter: ApiFilter_Serialize } | 
+/**  Picked rows, by key. */
+{ type: "Keys"; keys: string[] };
+
+/**  One side of a plan. */
+export type PlanSideView = {
+	label: string,
+	/**  Its folder when the plan was made, for display. */
+	root: string,
+	/**  The compared folder within the location; empty for all of it. */
+	subpath: string,
+	role: RoleView,
+	/**  Whether its location was removed from the catalog since. */
+	removed: boolean,
+};
+
+/**  Where a plan is in its life. */
+export type PlanStatusView = "Draft" | "Applying" | "Applied" | "Undoing" | "Undone" | "Discarded";
+
+/**  A plan with its totals. */
+export type PlanView = PlanView_Serialize | PlanView_Deserialize;
+
+/**  A plan with its totals. */
+export type PlanView_Deserialize = {
+	header: PlanHeaderView_Deserialize,
+	/**  Whether copies get the permissions of the source file. */
+	permissions: boolean,
+	groups: GroupView[],
+	done: number,
+	/**  Changes left alone because a file was not as the plan recorded it. */
+	leftAlone: number,
+	failed: number,
+};
+
+/**  A plan with its totals. */
+export type PlanView_Serialize = {
+	header: PlanHeaderView_Serialize,
+	/**  Whether copies get the permissions of the source file. */
+	permissions: boolean,
+	groups: GroupView[],
+	done: number,
+	/**  Changes left alone because a file was not as the plan recorded it. */
+	leftAlone: number,
+	failed: number,
+};
 
 /**  A recorded scan of any location. */
 export type RecentScanView = RecentScanView_Serialize | RecentScanView_Deserialize;
@@ -401,6 +648,9 @@ export type RecentScanView_Serialize = {
 	/**  Its location's newest scan that has ended. */
 	latest: boolean,
 };
+
+/**  What a side of a plan is for. */
+export type RoleView = "Source" | "Backup" | "CompareOnly";
 
 /**  A row order: by path or size, ascending unless `desc`. */
 export type RowOrderView = {
@@ -494,6 +744,23 @@ export type SummaryView = {
 	categories: CategoryTotals[],
 	onlyIn: OnlyInTotals[],
 };
+
+/**  The changes to tick or untick. */
+export type TickRequest = TickRequest_Serialize | TickRequest_Deserialize;
+
+/**  The changes to tick or untick. */
+export type TickRequest_Deserialize = 
+/**  Everything a filter shows. */
+{ type: "Matching"; filter: ActionFilterView_Deserialize } | 
+/**  Single changes, by id. */
+{ type: "Actions"; ids: Num[] };
+
+/**  The changes to tick or untick. */
+export type TickRequest_Serialize = 
+/**  Everything a filter shows. */
+{ type: "Matching"; filter: ActionFilterView_Serialize } | 
+/**  Single changes, by id. */
+{ type: "Actions"; ids: Num[] };
 
 /**  A child in the comparison tree: a folder with matches beneath it, or a row. */
 export type TreeNodeView = TreeNodeView_Serialize | TreeNodeView_Deserialize;

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { Settings, Trash, FolderOpen } from '@lucide/svelte';
 	import type { Snippet } from 'svelte';
+	import { SvelteSet } from 'svelte/reactivity';
 	import Alert from '#lib/components/Alert/Alert.svelte';
 	import Badge from '#lib/components/Badge/Badge.svelte';
 	import Button from '#lib/components/Button/Button.svelte';
@@ -56,6 +57,14 @@
 		},
 		{ id: 'hash', header: 'BLAKE3', cell: (f: File) => f.hash, mono: true, width: 180 }
 	];
+	const ticked = new SvelteSet<string>();
+	const check = {
+		label: (f: File) => `Tick ${f.path}`,
+		state: (f: File) => (f.size === 0 ? undefined : ticked.has(f.path)),
+		toggle: (f: File) => {
+			if (!ticked.delete(f.path)) ticked.add(f.path);
+		}
+	};
 	const tree: MemoryNode[] = [
 		{
 			key: 'photos',
@@ -235,6 +244,7 @@
 			<DataTable
 				source={memorySource(files)}
 				{columns}
+				{check}
 				label="Files ({files.length.toLocaleString('en-US')})"
 			/>
 			<TreeView source={memoryTree(tree)} label={(n: MemoryNode) => n.label} name="Folders" />

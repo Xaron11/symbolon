@@ -1,5 +1,8 @@
 import type {
+	ActionFilter,
+	ActionView,
 	ApiFilter,
+	BackupView,
 	BrowseChange,
 	CompareOpened,
 	CompareRequest,
@@ -12,6 +15,9 @@ import type {
 	HashPolicy,
 	LocationView,
 	NewLocationRequest,
+	NewPlanRequest,
+	PlanHeaderView,
+	PlanView,
 	RecentScanView,
 	RowOrder,
 	ScanBrief,
@@ -19,6 +25,7 @@ import type {
 	SizeBucketView,
 	StatsView,
 	SummaryView,
+	TickRequest,
 	TreeNodeView,
 	VerifyUpdate,
 	WarningView
@@ -103,5 +110,21 @@ export interface Backend {
 			limit: number
 		): Promise<DuplicateSetView[]>;
 		duplicateTotals(id: number): Promise<DuplicateTotalsView[]>;
+	};
+	readonly plans: {
+		/** Plans, newest first. */
+		list(offset: number, limit: number): Promise<PlanHeaderView[]>;
+		count(): Promise<number>;
+		get(id: number): Promise<PlanView>;
+		/** Where the source and the backups are now; a sleeping drive can take seconds to answer. */
+		backups(id: number): Promise<BackupView[]>;
+		discard(id: number): Promise<void>;
+		actionCount(id: number, filter: ActionFilter): Promise<number>;
+		/** Changes matching `filter`, in the order they are applied. */
+		actions(id: number, filter: ActionFilter, offset: number, limit: number): Promise<ActionView[]>;
+		/** Ticks or unticks changes of a draft; returns how many changed. */
+		tick(id: number, request: TickRequest, ticked: boolean): Promise<number>;
+		/** Makes a plan from an open comparison and returns its id. */
+		create(request: NewPlanRequest): Promise<number>;
 	};
 }

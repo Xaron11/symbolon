@@ -3,6 +3,8 @@
 use serde::Serialize;
 use symbolon_core::catalog::CatalogError;
 use symbolon_core::compare::CompareError;
+use symbolon_core::exec::ExecError;
+use symbolon_core::plan::PlanError;
 use symbolon_core::scan::ScanError;
 use symbolon_core::source::SourceError;
 use symbolon_core::transport::android::AdbError;
@@ -22,6 +24,12 @@ pub(crate) enum ErrorKind {
     AlgorithmMismatch,
     NotScannable,
     InvalidInput,
+    /// A backup is written to for the first time, and nothing says that it is the right folder.
+    NeedsConfirmation,
+    /// The plan is not as it was shown, or can no longer be changed.
+    PlanChanged,
+    /// Nothing differs, or nothing is left of a plan.
+    NothingToDo,
     Io,
     Internal,
 }
@@ -101,6 +109,46 @@ impl From<CompareError> for ApiError {
     }
 }
 
+impl From<PlanError> for ApiError {
+    fn from(error: PlanError) -> Self {
+        let kind = match error {
+            PlanError::Catalog(error) => return error.into(),
+            PlanError::Compare(error) => return error.into(),
+            PlanError::NothingToPlan => ErrorKind::NothingToDo,
+            PlanError::NotDraft(_) => ErrorKind::PlanChanged,
+            PlanError::NotFound(_) => ErrorKind::NotFound,
+            PlanError::LooksUnmounted { .. } => ErrorKind::Unavailable,
+            PlanError::Roles(_)
+            | PlanError::NeverScanned { .. }
+            | PlanError::SourceEmpty { .. }
+            | PlanError::CannotRead { .. }
+            | PlanError::CannotWrite { .. } => ErrorKind::InvalidInput,
+            ref _other => ErrorKind::Internal,
+        };
+        Self::new(kind, error.to_string())
+    }
+}
+
+impl From<ExecError> for ApiError {
+    fn from(error: ExecError) -> Self {
+        let kind = match error {
+            ExecError::Catalog(error) => return error.into(),
+            ExecError::Plan(error) => return error.into(),
+            ExecError::NeedsConfirmation { .. } => ErrorKind::NeedsConfirmation,
+            ExecError::NotHere { .. } => ErrorKind::Unavailable,
+            ExecError::Busy { .. } => ErrorKind::AlreadyScanning,
+            ExecError::NothingToDo => ErrorKind::NothingToDo,
+            ExecError::NotDraft(_) | ExecError::PlanChanged(_) | ExecError::Unfinished { .. } => {
+                ErrorKind::PlanChanged
+            }
+            ExecError::NoSuchRun { .. } => ErrorKind::NotFound,
+            ExecError::Io { .. } => ErrorKind::Io,
+            ref _other => ErrorKind::Internal,
+        };
+        Self::new(kind, error.to_string())
+    }
+}
+
 impl From<AdbError> for ApiError {
     fn from(error: AdbError) -> Self {
         let kind = match &error {
@@ -115,12 +163,101 @@ impl From<AdbError> for ApiError {
 mod tests {
     use std::path::PathBuf;
 
+    use symbolon_core::catalog::Whereabouts;
     use symbolon_core::hash::HashAlgo;
+    use symbolon_core::plan::PlanId;
 
     use super::*;
 
     fn kind(error: impl Into<ApiError>) -> ErrorKind {
         error.into().kind
+    }
+
+    #[test]
+    fn kinds_map_from_plan_errors() {
+        let label = || "a".to_owned();
+        let plan = PlanId::from_i64(1);
+        for (error, expected) in [
+            (PlanError::NothingToPlan, ErrorKind::NothingToDo),
+            (PlanError::NotDraft(plan), ErrorKind::PlanChanged),
+            (PlanError::NotFound(plan), ErrorKind::NotFound),
+            (PlanError::Roles(label()), ErrorKind::InvalidInput),
+            (
+                PlanError::NeverScanned { label: label() },
+                ErrorKind::InvalidInput,
+            ),
+            (
+                PlanError::SourceEmpty { side: label() },
+                ErrorKind::InvalidInput,
+            ),
+            (
+                PlanError::CannotRead { label: label() },
+                ErrorKind::InvalidInput,
+            ),
+            (
+                PlanError::CannotWrite { label: label() },
+                ErrorKind::InvalidInput,
+            ),
+            (
+                PlanError::LooksUnmounted {
+                    label: label(),
+                    root: "/a".into(),
+                },
+                ErrorKind::Unavailable,
+            ),
+        ] {
+            assert_eq!(kind(error), expected);
+        }
+    }
+
+    #[test]
+    fn kinds_map_from_exec_errors() {
+        let label = || "a".to_owned();
+        let plan = PlanId::from_i64(1);
+        for (error, expected) in [
+            (
+                ExecError::NeedsConfirmation {
+                    label: label(),
+                    root: "/a".into(),
+                },
+                ErrorKind::NeedsConfirmation,
+            ),
+            (
+                ExecError::NotHere {
+                    label: label(),
+                    whereabouts: Whereabouts::Missing("/a".into()),
+                },
+                ErrorKind::Unavailable,
+            ),
+            (
+                ExecError::Busy { label: label() },
+                ErrorKind::AlreadyScanning,
+            ),
+            (ExecError::NothingToDo, ErrorKind::NothingToDo),
+            (ExecError::PlanChanged(plan), ErrorKind::PlanChanged),
+            (ExecError::NotDraft(plan), ErrorKind::PlanChanged),
+            (ExecError::Unfinished { plan }, ErrorKind::PlanChanged),
+            (
+                ExecError::NoSuchRun {
+                    label: label(),
+                    run_id: label(),
+                },
+                ErrorKind::NotFound,
+            ),
+            (
+                ExecError::Io {
+                    context: label(),
+                    source: std::io::Error::other("x"),
+                },
+                ErrorKind::Io,
+            ),
+            (
+                ExecError::Plan(PlanError::NotFound(plan)),
+                ErrorKind::NotFound,
+            ),
+        ] {
+            assert_eq!(kind(error), expected);
+        }
     }
 
     #[test]

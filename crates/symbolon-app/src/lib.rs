@@ -7,6 +7,7 @@ mod compare;
 mod dto;
 mod error;
 mod locations;
+mod plans;
 mod scans;
 mod sink;
 mod state;

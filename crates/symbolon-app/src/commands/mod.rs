@@ -3,6 +3,7 @@
 pub(crate) mod browse;
 pub(crate) mod compare;
 pub(crate) mod locations;
+pub(crate) mod plans;
 pub(crate) mod scans;
 
 use std::sync::Arc;

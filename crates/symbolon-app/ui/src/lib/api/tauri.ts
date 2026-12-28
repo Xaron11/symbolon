@@ -97,6 +97,17 @@ export function createTauriBackend(): Backend {
 			duplicates: (id, side, offset, limit) =>
 				call(commands.compareDuplicates(id, side, offset, limit)),
 			duplicateTotals: (id) => call(commands.compareDuplicateTotals(id))
+		},
+		plans: {
+			list: (offset, limit) => call(commands.plansList(offset, limit)),
+			count: () => call(commands.plansCount()),
+			get: (id) => call(commands.planGet(id)),
+			backups: (id) => call(commands.planBackups(id)),
+			discard: (id) => done(commands.planDiscard(id)),
+			actionCount: (id, filter) => call(commands.planActionCount(id, filter)),
+			actions: (id, filter, offset, limit) => call(commands.planActions(id, filter, offset, limit)),
+			tick: (id, request, ticked) => call(commands.planTick(id, request, ticked)),
+			create: (request) => call(commands.planCreate(request))
 		}
 	};
 }

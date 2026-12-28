@@ -1,4 +1,4 @@
-import { GitCompareArrows, HardDrive, ScanSearch } from '@lucide/svelte';
+import { GitCompareArrows, HardDrive, ListChecks, ScanSearch } from '@lucide/svelte';
 import type { IconComponent } from '../components/icon';
 import type { Action } from '../keyboard/keymap';
 
@@ -29,7 +29,8 @@ export const SECTIONS: readonly Section[] = [
 		icon: GitCompareArrows,
 		action: 'nav.compare',
 		shortcut: 'g c'
-	}
+	},
+	{ href: '/plans', label: 'Plans', icon: ListChecks, action: 'nav.plans', shortcut: 'g p' }
 ];
 
 /** The section `pathname` belongs to, if any. */

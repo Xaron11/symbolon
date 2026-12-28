@@ -8,6 +8,7 @@ export {
 	type BackendCall,
 	type MemoryBackend,
 	type MemoryComparison,
+	type MemoryPlan,
 	type MemorySeed
 } from './memory';
 export {
@@ -17,6 +18,8 @@ export {
 	createChangeHub,
 	duplicateGroups,
 	locationScans,
+	planActions,
+	planHeaders,
 	recentScans,
 	rowOrder,
 	scanWarnings,

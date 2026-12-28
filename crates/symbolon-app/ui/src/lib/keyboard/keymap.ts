@@ -12,6 +12,7 @@ export const ACTIONS = [
 	'nav.locations',
 	'nav.scans',
 	'nav.compare',
+	'nav.plans',
 	'sidebar.toggle',
 	'list.down',
 	'list.up',
@@ -69,6 +70,7 @@ export const KEYMAP: readonly Binding[] = [
 		keys: ['ctrl+3', 'g c'],
 		description: 'Go to Compare'
 	},
+	{ action: 'nav.plans', context: 'global', keys: ['ctrl+4', 'g p'], description: 'Go to Plans' },
 	{
 		action: 'sidebar.toggle',
 		context: 'global',

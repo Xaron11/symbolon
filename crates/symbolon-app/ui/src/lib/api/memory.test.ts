@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { ApiError } from './errors';
-import { createMemoryBackend } from './memory';
-import type { ScanUpdate } from './types';
+import { createMemoryBackend, type MemorySeed } from './memory';
+import { planActions, planHeaders } from './sources';
+import type { ActionView, ScanUpdate } from './types';
 
 describe('memory backend', () => {
 	it('adds, lists and refuses duplicate labels like the bridge', async () => {
@@ -73,5 +74,71 @@ describe('memory backend system', () => {
 			'/p'
 		);
 		await expect(createMemoryBackend().system.pickFolder()).resolves.toBeUndefined();
+	});
+});
+
+describe('memory plans', () => {
+	const action = (id: number, over: Partial<ActionView> = {}): ActionView => ({
+		id,
+		kind: 'Changed',
+		ticked: true,
+		note: null,
+		status: 'Planned',
+		side: 1,
+		path: `d/${String(id)}`,
+		from: null,
+		size: 10,
+		detail: null,
+		...over
+	});
+	const group = {
+		side: 1,
+		kind: 'Changed' as const,
+		actions: 2,
+		bytes: 20,
+		ticked: 1,
+		tickedBytes: 10,
+		noted: 1,
+		notedTicked: 0
+	};
+	const seed = (): MemorySeed => ({
+		plans: [
+			{
+				view: {
+					header: { id: 7, status: 'Draft', createdMs: 0, finishedMs: null, sides: [] },
+					permissions: false,
+					groups: [{ ...group }],
+					done: 0,
+					leftAlone: 0,
+					failed: 0
+				},
+				actions: [action(1), action(2, { note: 'BackupNewer', ticked: false, path: 'e' })]
+			}
+		]
+	});
+
+	it('ticks what a filter shows and keeps the totals in step', async () => {
+		const backend = createMemoryBackend(seed());
+		const tick = (noted: boolean, ticked: boolean) =>
+			backend.plans.tick(7, { type: 'Matching', filter: { kind: 'Changed', noted } }, ticked);
+		await expect(tick(false, true)).resolves.toBe(0);
+		await expect(tick(true, true)).resolves.toBe(1);
+		const { groups } = await backend.plans.get(7);
+		expect(groups).toEqual([{ ...group, ticked: 2, tickedBytes: 20, notedTicked: 1 }]);
+	});
+
+	it('serves a plan page by page through its sources', async () => {
+		const backend = createMemoryBackend(seed());
+		const source = planActions(backend, 7, { under: 'd' });
+		await expect(source.count()).resolves.toBe(1);
+		await expect(source.rows(0, 10)).resolves.toMatchObject([{ id: 1 }]);
+		await expect(planHeaders(backend).rows(0, 10)).resolves.toMatchObject([{ id: 7 }]);
+	});
+
+	it('refuses to change a plan that is no draft', async () => {
+		const backend = createMemoryBackend(seed());
+		await backend.plans.discard(7);
+		await expect(backend.plans.discard(7)).rejects.toMatchObject({ kind: 'PlanChanged' });
+		await expect(backend.plans.get(8)).rejects.toMatchObject({ kind: 'NotFound' });
 	});
 });

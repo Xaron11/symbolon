@@ -7,6 +7,7 @@
 	import Dashboard from './Dashboard.svelte';
 	import DrillDown from './DrillDown.svelte';
 	import Duplicates from './Duplicates.svelte';
+	import MakePlanDialog from './MakePlanDialog.svelte';
 	import { openComparison } from './open.svelte';
 	import { fromQuery } from './url';
 	import VerifyLine from './VerifyLine.svelte';
@@ -28,6 +29,8 @@
 			? undefined
 			: // svelte-ignore state_referenced_locally
 				open.session(query.toString(), request);
+
+	let planning = $state(false);
 
 	function startOver() {
 		open.close();
@@ -60,11 +63,34 @@
 						oncancel={() => void session.cancelVerify()}
 						onverify={() => void session.verifyAgain()}
 					/>
+					{#if session.sides.length > 1}
+						{const verifying = $derived(session.verify.state === 'running')}
+						<Button
+							size="sm"
+							variant="primary"
+							disabled={verifying}
+							title={verifying
+								? 'Wait until the comparison is verified, or cancel the verification.'
+								: undefined}
+							onclick={() => {
+								planning = true;
+							}}
+						>
+							Make a plan…
+						</Button>
+					{/if}
 					<Button size="sm" variant="secondary" onclick={startOver}>New comparison</Button>
 				</div>
 			</header>
 			<Dashboard {session} />
 			<DrillDown {session} />
+			<MakePlanDialog
+				bind:open={planning}
+				{session}
+				oncreated={(plan) => {
+					navigate(`/plans/${String(plan)}`);
+				}}
+			/>
 			{#if session.duplicates}<Duplicates {session} />{/if}
 		</div>
 	{/if}
