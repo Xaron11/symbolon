@@ -12,7 +12,7 @@ use symbolon_core::compare::{
 };
 use symbolon_core::hash::{HashAlgo, hash_bytes};
 use symbolon_core::pathkey::RelPath;
-use symbolon_core::plan::{ActionFilter, PlanOptions, Plans, Role, Selection};
+use symbolon_core::plan::{ActionFilter, ActionKind, PlanOptions, Plans, Role, Selection};
 use symbolon_core::query::Page;
 
 const FILES: u64 = 200_000;
@@ -272,11 +272,17 @@ fn plans_with_200k_actions_can_be_paged() {
         .expect("last page");
     let read = started.elapsed();
     assert_eq!((page.items.len(), page.next), (100, None));
+    let copies = ActionFilter::default().kinds([ActionKind::Copy]);
     let started = Instant::now();
-    let changed = plans.tick(plan, &Selection::All, false).expect("untick");
+    assert_eq!(plans.count(plan, &copies).expect("count"), FILES);
+    let counted = started.elapsed();
+    let started = Instant::now();
+    let changed = plans
+        .tick(plan, &Selection::Matching(ActionFilter::default()), false)
+        .expect("untick");
     let ticked = started.elapsed();
     assert_eq!(changed, count);
     eprintln!(
-        "{count} actions: planned in {planned:.2?}, last page in {read:.1?}, unticked in {ticked:.2?}"
+        "{count} actions: planned in {planned:.2?}, last page in {read:.1?}, copies counted in {counted:.1?}, unticked in {ticked:.2?}"
     );
 }

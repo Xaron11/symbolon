@@ -145,19 +145,7 @@ fn filter(which: &Which) -> ActionFilter {
 
 fn tick(global: &Global, plans: &Plans, args: &TickArgs, ticked: bool) -> anyhow::Result<Exit> {
     let id = PlanId::from_i64(args.id);
-    let kinds: Vec<Option<ActionKind>> = if args.which.only.is_empty() {
-        vec![None]
-    } else {
-        args.which.only.iter().map(|&k| Some(k.into())).collect()
-    };
-    let mut changed = 0;
-    for kind in kinds {
-        let selection = Selection::Under {
-            kind,
-            prefix: args.which.under.clone().unwrap_or_default(),
-        };
-        changed += plans.tick(id, &selection, ticked)?;
-    }
+    let changed = plans.tick(id, &Selection::Matching(filter(&args.which)), ticked)?;
     let record = TickRecord {
         plan: args.id,
         changed,

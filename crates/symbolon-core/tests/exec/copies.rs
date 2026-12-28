@@ -5,7 +5,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use crossbeam_channel::bounded;
 use symbolon_core::catalog::Whereabouts;
 use symbolon_core::exec::{Checkpoint, ExecError, ExecEvent, Executor, Fault};
-use symbolon_core::plan::{ActionStatus, PlanStatus, Selection};
+use symbolon_core::plan::{ActionFilter, ActionStatus, PlanStatus, Selection};
 use symbolon_core::scan::{ScanError, ScanOptions, Scanner};
 
 use super::{Fixture, confirmed, tree};
@@ -268,7 +268,9 @@ fn applying_twice_has_nothing_to_do() {
     f.write("src", "b", "2", 1_000);
     f.scan("src");
     let draft = f.plan();
-    f.plans().tick(draft, &Selection::All, false).unwrap();
+    f.plans()
+        .tick(draft, &Selection::Matching(ActionFilter::default()), false)
+        .unwrap();
     assert!(matches!(f.apply(draft), Err(ExecError::NothingToDo)));
     f.plans().discard(draft).unwrap();
     assert!(matches!(f.apply(draft), Err(ExecError::NotDraft(id)) if id == draft));

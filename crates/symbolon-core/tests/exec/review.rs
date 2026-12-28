@@ -5,9 +5,9 @@ use std::fs;
 use crossbeam_channel::bounded;
 use symbolon_core::exec::{
     Checkpoint, ExecError, ExecOptions, ExecSummary, Executor, Fault, empty_quarantine,
-    quarantine_runs, restore_run,
+    needs_confirmation, quarantine_files, quarantine_runs, restore_run,
 };
-use symbolon_core::plan::{PlanId, PlanStatus};
+use symbolon_core::plan::{PlanId, PlanOptions, PlanRows, PlanStatus, Role};
 
 use super::faults::{BACKUP, SOURCE, crash, crash_at, crash_when, quarantined};
 use super::{Fixture, confirmed, tree};
@@ -117,6 +117,60 @@ fn a_run_that_did_nothing_can_be_dropped() {
     assert_eq!(undo(&f, plan).unwrap().done, 0);
     assert_eq!(f.info(plan).status, PlanStatus::Undone);
     assert_eq!(Executor::unfinished(&f.catalog).unwrap(), []);
+}
+
+#[test]
+fn a_picked_file_brings_its_folders() {
+    let f = Fixture::pair(&[("new/deep/f", "1"), ("other", "2")], &[]);
+    let rows = PlanRows::Keys(["new/deep/f".to_owned()].into());
+    let plan = f
+        .plans()
+        .create_from(
+            &f.compare(&["src", "bak"]),
+            &rows,
+            &[Role::Source, Role::Backup],
+            PlanOptions::default(),
+        )
+        .unwrap();
+    f.apply(plan).unwrap();
+    assert_eq!(f.files("bak"), tree(&[("new/deep/f", "1")]));
+    undo(&f, plan).unwrap();
+    assert!(!f.root("bak").join("new").exists());
+}
+
+#[test]
+fn a_backup_needs_confirming_only_before_its_first_plan() {
+    let f = Fixture::pair(&[("a", "1")], &[]);
+    let needed = || needs_confirmation(&f.catalog.location("bak").unwrap());
+    assert!(needed());
+    f.apply(f.plan()).unwrap();
+    assert!(!needed());
+}
+
+#[test]
+fn quarantine_contents_are_paged() {
+    let f = Fixture::pair(&[("k", "k")], &[("a", "1"), ("d/b", "22"), ("e", "333")]);
+    let plan = f.plan();
+    f.apply(plan).unwrap();
+    let run = f.info(plan).run_id.unwrap();
+    let page = |offset, limit| {
+        let (files, total) = quarantine_files(&f.root("bak"), &run, offset, limit)
+            .unwrap()
+            .unwrap();
+        let files: Vec<_> = files
+            .into_iter()
+            .map(|file| (file.path, file.size))
+            .collect();
+        (files, total)
+    };
+    assert_eq!(page(1, 1), (vec![("d/b".to_owned(), Some(2))], 3));
+    assert_eq!(page(3, 10), (vec![], 3));
+    restore_run(&f.catalog, "bak", &run).unwrap();
+    let (files, total) = page(0, 10);
+    assert_eq!((files.len(), total), (3, 3));
+    assert!(files.iter().all(|(_, size)| size.is_none()));
+    let outside = quarantine_files(&f.root("bak"), "../x", 0, 10).unwrap();
+    assert_eq!(outside, None);
 }
 
 #[test]

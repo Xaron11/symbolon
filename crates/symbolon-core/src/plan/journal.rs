@@ -156,6 +156,7 @@ impl Journal {
                     bytes,
                     ticked: actions,
                     ticked_bytes: bytes,
+                    ..ActionTotals::default()
                 },
             })
         })

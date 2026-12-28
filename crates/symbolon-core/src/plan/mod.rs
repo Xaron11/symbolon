@@ -27,7 +27,7 @@ use crate::hash::{Digest, HashAlgo};
 use crate::pathkey::{PathEncoding, RelPath, raw_from_escaped};
 use crate::query::{Cursor, Page, PageOf, next_cursor};
 
-pub use self::build::{PlanOptions, Tick};
+pub use self::build::{PlanOptions, PlanRows, Tick};
 
 /// Errors from making, reading or editing plans.
 #[derive(Debug, thiserror::Error)]
@@ -366,6 +366,10 @@ pub struct ActionTotals {
     pub ticked: u64,
     /// Bytes of the ticked actions.
     pub ticked_bytes: u64,
+    /// Actions with a [`Note`]: they need a look before they are ticked.
+    pub noted: u64,
+    /// Ticked actions with a [`Note`].
+    pub noted_ticked: u64,
 }
 
 /// The totals of one kind of action on one backup.
@@ -378,6 +382,22 @@ pub struct PlanTotals {
     pub kind: ActionKind,
     /// The totals.
     pub totals: ActionTotals,
+}
+
+/// A plan as a list shows it, read without looking at its actions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PlanHeader {
+    /// Database id.
+    pub id: PlanId,
+    /// When it was made.
+    pub created_at: SystemTime,
+    /// Where it is in its life.
+    pub status: PlanStatus,
+    /// When it was applied or undone.
+    pub finished_at: Option<SystemTime>,
+    /// The sides, in the order of the comparison it was made from.
+    pub sides: Vec<PlanSide>,
 }
 
 /// A plan without its actions.
@@ -404,7 +424,8 @@ pub struct PlanInfo {
     pub totals: Vec<PlanTotals>,
 }
 
-/// Which actions [`Plans::actions`] returns. The default is all of them.
+/// Which actions [`Plans::actions`], [`Plans::count`] and [`Plans::tick`] consider. The default is
+/// all of them.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct ActionFilter {
@@ -416,6 +437,8 @@ pub struct ActionFilter {
     pub side: Option<usize>,
     /// Only ticked or only unticked actions.
     pub ticked: Option<bool>,
+    /// Only actions with a [`Note`], or only those without one.
+    pub noted: Option<bool>,
     /// Only actions on this path key within the backup's location and beneath it, including files
     /// that move out of it.
     pub under: Option<String>,
@@ -450,6 +473,13 @@ impl ActionFilter {
         self
     }
 
+    /// Sets [`ActionFilter::noted`].
+    #[must_use]
+    pub fn noted(mut self, noted: bool) -> Self {
+        self.noted = Some(noted);
+        self
+    }
+
     /// Sets [`ActionFilter::under`]; empty for everything.
     #[must_use]
     pub fn under(mut self, prefix: impl Into<String>) -> Self {
@@ -461,17 +491,8 @@ impl ActionFilter {
 /// The actions [`Plans::tick`] changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selection {
-    /// Every action.
-    All,
-    /// Every action of one kind.
-    Kind(ActionKind),
-    /// The actions on a path and beneath it, including files that move out of it.
-    Under {
-        /// Only actions of this kind.
-        kind: Option<ActionKind>,
-        /// Path key within the backup's location; empty for everything.
-        prefix: String,
-    },
+    /// The actions that [`Plans::actions`] returns for this filter.
+    Matching(ActionFilter),
     /// Single actions, by [`Action::id`]. Ids of other plans are ignored.
     Actions(Vec<i64>),
 }
@@ -518,6 +539,55 @@ impl Plans {
             .collect::<Result<Vec<_>, _>>()?;
         let next = next_cursor(&items, page, |plan| plan.id.to_string());
         Ok(PageOf { items, next })
+    }
+
+    /// Plans, newest first, without their totals: those take a while to add up for large plans.
+    ///
+    /// # Errors
+    ///
+    /// Like [`Plans::list`].
+    pub fn headers(&self, page: &Page) -> Result<PageOf<PlanHeader>, PlanError> {
+        let after = parse_cursor(page)?.unwrap_or(i64::MAX);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, created_at, status, finished_at FROM plans
+             WHERE id < ?1 ORDER BY id DESC LIMIT ?2 OFFSET ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![after, page.effective_limit(), page.skip()?],
+            |row| {
+                Ok((
+                    PlanId(row.get(0)?),
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            },
+        )?;
+        let items = rows
+            .map(|row| {
+                let (id, created_at, status, finished_at) = row?;
+                Ok(PlanHeader {
+                    id,
+                    created_at: ms_to_system_time(created_at),
+                    status: status.parse()?,
+                    finished_at: finished_at.map(ms_to_system_time),
+                    sides: self.sides(id)?,
+                })
+            })
+            .collect::<Result<Vec<_>, PlanError>>()?;
+        let next = next_cursor(&items, page, |plan| plan.id.to_string());
+        Ok(PageOf { items, next })
+    }
+
+    /// How many plans there are, whatever their status.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub fn total(&self) -> Result<u64, PlanError> {
+        Ok(self
+            .conn
+            .query_row("SELECT count(*) FROM plans", [], |row| row.get(0))?)
     }
 
     /// The plan `id` with its sides and totals.
@@ -573,47 +643,23 @@ impl Plans {
         let skip = page.skip()?;
         let after = parse_cursor(page)?.unwrap_or(-1);
         let context = self.context(id)?;
-        let [path, from, to] = match &filter.under {
-            None => [None, None, None],
-            Some(prefix) => match beneath(prefix) {
-                Some(range) => range.map(Some),
-                None => {
-                    return Ok(PageOf {
-                        items: Vec::new(),
-                        next: None,
-                    });
-                }
-            },
+        let Some((condition, mut values)) = conditions(id, filter) else {
+            return Ok(PageOf {
+                items: Vec::new(),
+                next: None,
+            });
         };
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {ACTION_COLUMNS} FROM plan_actions
-             WHERE plan_id = ?1 AND seq > ?2 {}
-               AND (?5 IS NULL OR dst_side = ?5) AND (?6 IS NULL OR ticked = ?6)
-               AND (?7 IS NULL OR dst_path_raw = ?7 OR (dst_path_raw >= ?8 AND dst_path_raw < ?9)
-                 OR (kind = 'move' AND (src_path_raw = ?7
-                     OR (src_path_raw >= ?8 AND src_path_raw < ?9))))
-             ORDER BY seq LIMIT ?3 OFFSET ?4",
-            [
-                any_of("kind", filter.kinds.iter().map(|k| k.name())),
-                any_of("status", filter.statuses.iter().map(|s| s.name())),
-            ]
-            .concat()
+             WHERE {condition} AND seq > ? ORDER BY seq LIMIT ? OFFSET ?"
         ))?;
+        values.extend([
+            Value::from(after),
+            Value::from(page.effective_limit()),
+            Value::from(skip),
+        ]);
         let raw = stmt
-            .query_map(
-                params![
-                    id.0,
-                    after,
-                    page.effective_limit(),
-                    skip,
-                    filter.side,
-                    filter.ticked,
-                    path,
-                    from,
-                    to
-                ],
-                RawAction::from_row,
-            )?
+            .query_map(params_from_iter(values), RawAction::from_row)?
             .collect::<Result<Vec<_>, _>>()?;
         let next = next_cursor(&raw, page, |action| action.seq.to_string());
         let items = raw
@@ -621,6 +667,24 @@ impl Plans {
             .map(|action| action.into_action(&context))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(PageOf { items, next })
+    }
+
+    /// How many actions of plan `id` match `filter`.
+    ///
+    /// # Errors
+    ///
+    /// [`PlanError::NotFound`] or a database error.
+    pub fn count(&self, id: PlanId, filter: &ActionFilter) -> Result<u64, PlanError> {
+        self.context(id)?;
+        let Some((condition, values)) = conditions(id, filter) else {
+            return Ok(0);
+        };
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT count(*) FROM plan_actions WHERE {condition}"
+            ))?
+            .query_row(params_from_iter(values), |row| row.get(0))?)
     }
 
     /// Up to `limit` actions on one backup that undoing the plan has to look at, newest first,
@@ -655,40 +719,24 @@ impl Plans {
     /// [`PlanError::NotFound`], [`PlanError::NotDraft`], or a database error.
     pub fn tick(&self, id: PlanId, selection: &Selection, ticked: bool) -> Result<u64, PlanError> {
         let tx = self.edit(id)?;
+        let update = |condition: &str, values: Vec<Value>| -> Result<u64, PlanError> {
+            let mut stmt = tx.prepare_cached(&format!(
+                "UPDATE plan_actions SET ticked = ?
+                 WHERE ticked != ? AND kind != 'problem' AND {condition}"
+            ))?;
+            let ticks = [Value::from(ticked), Value::from(ticked)];
+            Ok(stmt.execute(params_from_iter(ticks.into_iter().chain(values)))? as u64)
+        };
         let mut changed = 0;
-        {
-            let mut update = |condition: &str, values: Vec<Value>| -> Result<(), PlanError> {
-                let mut stmt = tx.prepare_cached(&format!(
-                    "UPDATE plan_actions SET ticked = ?1
-                     WHERE plan_id = ?2 AND ticked != ?1 AND kind != 'problem' {condition}"
-                ))?;
-                let all = [Value::from(ticked), Value::from(id.0)];
-                changed += stmt.execute(params_from_iter(all.into_iter().chain(values)))? as u64;
-                Ok(())
-            };
-            match selection {
-                Selection::All => update("", Vec::new())?,
-                Selection::Kind(kind) => update(&any_of("kind", [kind.name()]), Vec::new())?,
-                Selection::Under { kind, prefix } => {
-                    let of_kind = any_of("kind", kind.iter().map(|k| k.name()));
-                    if prefix.is_empty() {
-                        update(&of_kind, Vec::new())?;
-                    } else if let Some(range) = beneath(prefix) {
-                        update(
-                            &format!(
-                                "{of_kind} AND (dst_path_raw = ?3
-                                 OR (dst_path_raw >= ?4 AND dst_path_raw < ?5)
-                                 OR (kind = 'move' AND (src_path_raw = ?3
-                                     OR (src_path_raw >= ?4 AND src_path_raw < ?5))))"
-                            ),
-                            range.map(Value::from).to_vec(),
-                        )?;
-                    }
+        match selection {
+            Selection::Matching(filter) => {
+                if let Some((condition, values)) = conditions(id, filter) {
+                    changed += update(&condition, values)?;
                 }
-                Selection::Actions(ids) => {
-                    for &action in ids {
-                        update("AND id = ?3", vec![action.into()])?;
-                    }
+            }
+            Selection::Actions(ids) => {
+                for &action in ids {
+                    changed += update("plan_id = ? AND id = ?", vec![id.0.into(), action.into()])?;
                 }
             }
         }
@@ -780,8 +828,9 @@ impl Plans {
 
     fn totals(&self, id: PlanId) -> Result<Vec<PlanTotals>, PlanError> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT dst_side, kind, count(*), sum(bytes), sum(ticked), sum(bytes * ticked)
-             FROM (SELECT seq, dst_side, kind, ticked, coalesce(src_size, old_size, 0) AS bytes
+            "SELECT dst_side, kind, count(*), sum(bytes), sum(ticked), sum(bytes * ticked),
+                 count(note), count(note) FILTER (WHERE ticked)
+             FROM (SELECT seq, dst_side, kind, ticked, note, coalesce(src_size, old_size, 0) AS bytes
                    FROM plan_actions WHERE plan_id = ?1)
              GROUP BY dst_side, kind ORDER BY dst_side, min(seq)",
         )?;
@@ -794,6 +843,8 @@ impl Plans {
                     bytes: row.get(3)?,
                     ticked: row.get(4)?,
                     ticked_bytes: row.get(5)?,
+                    noted: row.get(6)?,
+                    noted_ticked: row.get(7)?,
                 },
             ))
         })?;
@@ -924,6 +975,38 @@ impl RawAction {
             detail: self.detail,
         })
     }
+}
+
+/// The SQL condition for the actions of plan `id` that match `filter`, with its values; `None` if
+/// none can match.
+fn conditions(id: PlanId, filter: &ActionFilter) -> Option<(String, Vec<Value>)> {
+    let mut sql = "plan_id = ?".to_owned();
+    let mut values = vec![Value::from(id.0)];
+    sql.push_str(&any_of("kind", filter.kinds.iter().map(|k| k.name())));
+    sql.push_str(&any_of("status", filter.statuses.iter().map(|s| s.name())));
+    if let Some(side) = filter.side {
+        sql.push_str(" AND dst_side = ?");
+        values.push(i64::try_from(side).ok()?.into());
+    }
+    if let Some(ticked) = filter.ticked {
+        sql.push_str(" AND ticked = ?");
+        values.push(ticked.into());
+    }
+    match filter.noted {
+        Some(true) => sql.push_str(" AND note IS NOT NULL"),
+        Some(false) => sql.push_str(" AND note IS NULL"),
+        None => {}
+    }
+    if let Some(prefix) = &filter.under {
+        sql.push_str(
+            " AND (dst_path_raw = ? OR (dst_path_raw >= ? AND dst_path_raw < ?)
+               OR (kind = 'move' AND (src_path_raw = ?
+                   OR (src_path_raw >= ? AND src_path_raw < ?))))",
+        );
+        let range = beneath(prefix)?;
+        values.extend(range.iter().chain(&range).cloned().map(Value::from));
+    }
+    Some((sql, values))
 }
 
 /// The path with the key `prefix`, and the bounds of the paths beneath it; `None` if nothing can
