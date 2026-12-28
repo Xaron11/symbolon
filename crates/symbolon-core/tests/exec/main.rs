@@ -101,7 +101,9 @@ impl Fixture {
     /// A plan from the first location to the others with every action ticked.
     fn plan_to(&self, labels: &[&str]) -> PlanId {
         let plan = self.create(labels).unwrap();
-        self.plans().tick(plan, &Selection::All, true).unwrap();
+        self.plans()
+            .tick(plan, &Selection::Matching(ActionFilter::default()), true)
+            .unwrap();
         plan
     }
 

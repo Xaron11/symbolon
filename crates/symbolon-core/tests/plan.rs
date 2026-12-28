@@ -58,6 +58,10 @@ fn sql(catalog: &Catalog, text: &str) {
     conn.execute_batch(text).unwrap();
 }
 
+fn everything() -> Selection {
+    Selection::Matching(ActionFilter::default())
+}
+
 impl Stored {
     fn actions(&self, filter: &ActionFilter) -> Vec<Action> {
         self.plans
@@ -155,9 +159,8 @@ fn roots_are_shown_without_the_windows_prefix() {
 #[test]
 fn ticking_changes_only_the_selection() {
     let s = stored();
-    let under = |kind, prefix: &str| Selection::Under {
-        kind,
-        prefix: prefix.to_owned(),
+    let under = |kind: Option<ActionKind>, prefix: &str| {
+        Selection::Matching(ActionFilter::default().kinds(kind).under(prefix))
     };
     // `trip-2` and `trip/` differ only after the folder's name.
     let changed = s.plans.tick(PLAN, &under(None, "backup/trip"), false);
@@ -166,7 +169,7 @@ fn ticking_changes_only_the_selection() {
     let removed = under(Some(ActionKind::Quarantine), "backup/trip");
     assert_eq!(s.plans.tick(PLAN, &removed, true).unwrap(), 1);
     assert_eq!(s.ticked(), [1, 3, 4]);
-    let copies = Selection::Kind(ActionKind::Copy);
+    let copies = Selection::Matching(ActionFilter::default().kinds([ActionKind::Copy]));
     assert_eq!(s.plans.tick(PLAN, &copies, false).unwrap(), 2);
     assert_eq!(s.ticked(), [4]);
     let single = Selection::Actions(vec![3, 99]);
@@ -177,9 +180,84 @@ fn ticking_changes_only_the_selection() {
 }
 
 #[test]
+fn count_agrees_with_the_actions_listed() {
+    let s = stored();
+    let all = ActionFilter::default;
+    for (filter, expected) in [
+        (all(), 5),
+        (all().kinds([ActionKind::Copy]), 3),
+        (all().ticked(true), 3),
+        (all().under("backup/trip"), 2),
+        (all().noted(true), 1),
+        (all().noted(false), 4),
+        (all().under("%zz"), 0),
+    ] {
+        assert_eq!(s.actions(&filter).len(), expected, "{filter:?}");
+        let count = s.plans.count(PLAN, &filter).unwrap();
+        assert_eq!(count, expected as u64, "{filter:?}");
+    }
+    let missing = s.plans.count(PlanId::from_i64(9), &all());
+    assert!(matches!(missing, Err(PlanError::NotFound(_))));
+}
+
+#[test]
+fn ticking_a_filter_changes_only_what_it_shows() {
+    let s = stored();
+    let copies = |side| {
+        let filter = ActionFilter::default().kinds([ActionKind::Copy]);
+        Selection::Matching(filter.side(side))
+    };
+    assert_eq!(s.plans.tick(PLAN, &copies(0), false).unwrap(), 0);
+    assert_eq!(s.plans.tick(PLAN, &copies(1), false).unwrap(), 3);
+    assert_eq!(s.ticked(), Vec::<i64>::new());
+    let unticked = Selection::Matching(ActionFilter::default().ticked(false));
+    assert_eq!(s.plans.tick(PLAN, &unticked, true).unwrap(), 4);
+}
+
+#[test]
+fn noted_actions_can_be_left_out_of_a_tick() {
+    let s = stored();
+    sql(
+        &s.catalog,
+        "UPDATE plan_actions SET note = 'backup_newer', ticked = 0 WHERE id = 2",
+    );
+    let copies = ActionFilter::default().kinds([ActionKind::Copy]);
+    let totals = || {
+        let info = s.plans.get(PLAN).unwrap();
+        let copies = info.totals.iter().find(|t| t.kind == ActionKind::Copy);
+        copies.unwrap().totals
+    };
+    let plain = Selection::Matching(copies.clone().noted(false));
+    s.plans.tick(PLAN, &plain, false).unwrap();
+    assert_eq!(s.plans.tick(PLAN, &plain, true).unwrap(), 2);
+    assert_eq!(s.ticked(), [1, 3]);
+    assert_eq!((totals().noted, totals().noted_ticked), (1, 0));
+    let noted = Selection::Matching(copies.noted(true));
+    assert_eq!(s.plans.tick(PLAN, &noted, true).unwrap(), 1);
+    assert_eq!((totals().noted, totals().noted_ticked), (1, 1));
+}
+
+#[test]
+fn headers_list_plans_without_reading_their_actions() {
+    let s = stored();
+    let info = s.plans.get(PLAN).unwrap();
+    let headers = s.plans.headers(&Page::first(10)).unwrap().items;
+    let [header] = headers.as_slice() else {
+        panic!("one plan, not {headers:?}");
+    };
+    assert_eq!((header.id, header.status), (info.id, info.status));
+    assert_eq!(
+        (header.created_at, header.finished_at),
+        (info.created_at, info.finished_at)
+    );
+    assert_eq!(header.sides, info.sides);
+    assert_eq!(s.plans.total().unwrap(), 1);
+}
+
+#[test]
 fn problems_cannot_be_ticked() {
     let s = stored();
-    assert_eq!(s.plans.tick(PLAN, &Selection::All, true).unwrap(), 1);
+    assert_eq!(s.plans.tick(PLAN, &everything(), true).unwrap(), 1);
     let one = Selection::Actions(vec![5]);
     assert_eq!(s.plans.tick(PLAN, &one, true).unwrap(), 0);
     assert_eq!(s.ticked(), [1, 2, 3, 4]);
@@ -189,7 +267,7 @@ fn problems_cannot_be_ticked() {
 fn an_applied_plan_cannot_be_edited() {
     let s = stored();
     sql(&s.catalog, "UPDATE plans SET status = 'applied'");
-    let ticked = s.plans.tick(PLAN, &Selection::All, false);
+    let ticked = s.plans.tick(PLAN, &everything(), false);
     assert!(matches!(ticked, Err(PlanError::NotDraft(PLAN))));
     assert!(matches!(
         s.plans.discard(PLAN),
