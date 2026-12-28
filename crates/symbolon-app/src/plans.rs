@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 use specta_typescript::Number;
+use symbolon_core::catalog::LocationRoot;
+use symbolon_core::exec::{free_space, needs_confirmation};
 use symbolon_core::plan::{
     Action, ActionFilter, ActionKind, ActionStatus, Note, PlanHeader, PlanId, PlanInfo,
     PlanOptions, PlanRows, PlanSide, PlanStatus, PlanTotals, Plans, Role, Selection,
@@ -10,7 +12,7 @@ use symbolon_core::plan::{
 use symbolon_core::query::Page;
 
 use crate::compare::ApiFilter;
-use crate::dto::{Num, epoch_ms};
+use crate::dto::{LocationStatus, Num, epoch_ms};
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -280,6 +282,34 @@ pub(crate) struct PlanView {
     pub(crate) failed: u64,
 }
 
+/// Whether a side of a plan can be read or written now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
+pub(crate) enum BackupState {
+    Ready,
+    /// A backup that nothing identifies yet: people have to say that it is the right folder.
+    FirstTime,
+    NotHere {
+        status: LocationStatus,
+    },
+    /// Its location was removed from the catalog.
+    Removed,
+}
+
+/// Where a side of a plan is now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BackupView {
+    /// Index into the plan's sides.
+    pub(crate) side: u32,
+    /// Its folder, when it is here.
+    pub(crate) root: Option<String>,
+    pub(crate) state: BackupState,
+    /// Free space on a backup, when it is known.
+    #[specta(type = Option<Number>)]
+    pub(crate) free_bytes: Option<u64>,
+}
+
 /// One change of a plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -448,6 +478,46 @@ impl AppState {
         })
     }
 
+    /// Where the source and the backups of a plan are now, in the plan's order. Reaching a
+    /// sleeping drive or a share can take seconds.
+    pub(crate) fn plan_backups(&self, id: i64) -> Result<Vec<BackupView>, ApiError> {
+        let info = self.plans()?.get(PlanId::from_i64(id))?;
+        let locations = self.catalog.locations()?;
+        info.sides
+            .iter()
+            .enumerate()
+            .filter(|(_, side)| side.role != Role::CompareOnly)
+            .map(|(index, side)| {
+                let mut view = BackupView {
+                    side: side_index(index),
+                    root: None,
+                    state: BackupState::Removed,
+                    free_bytes: None,
+                };
+                let found = locations.iter().find(|l| Some(l.id) == side.location);
+                let Some(location) = found else {
+                    return Ok(view);
+                };
+                let status = self.status(location)?;
+                if status != LocationStatus::Connected {
+                    view.state = BackupState::NotHere { status };
+                    return Ok(view);
+                }
+                let backup = side.role == Role::Backup;
+                view.root = Some(location.root.display());
+                view.state = if backup && needs_confirmation(location) {
+                    BackupState::FirstTime
+                } else {
+                    BackupState::Ready
+                };
+                if let (true, LocationRoot::Local(root)) = (backup, &location.root) {
+                    view.free_bytes = free_space(root);
+                }
+                Ok(view)
+            })
+            .collect()
+    }
+
     pub(crate) fn plan_action_count(
         &self,
         id: i64,
@@ -520,8 +590,7 @@ mod tests {
     use crate::state::testing::state;
 
     struct Fixture {
-        /// Deleted with the fixture.
-        _dir: tempfile::TempDir,
+        dir: tempfile::TempDir,
         state: AppState,
     }
 
@@ -549,7 +618,7 @@ mod tests {
                 .wait()
                 .unwrap();
         }
-        Fixture { _dir: dir, state }
+        Fixture { dir, state }
     }
 
     impl Fixture {
@@ -736,5 +805,48 @@ mod tests {
         assert_eq!((sides[0].removed, sides[1].removed), (true, false));
         assert_eq!(sides[0].label, "src");
         assert_eq!(f.shown(plan, ActionFilterView::default()).len(), 1);
+    }
+
+    #[test]
+    fn a_new_backup_is_first_time() {
+        let f = fixture(&[("a", "1")], &[]);
+        let plan = f.plan(PlanRowsRequest::All).unwrap();
+        let views = f.state.plan_backups(plan).unwrap();
+        let [source, backup] = views.as_slice() else {
+            panic!("two sides, not {views:?}");
+        };
+        assert_eq!((source.side, &source.state), (0, &BackupState::Ready));
+        assert_eq!(source.free_bytes, None);
+        // A temporary folder may have a device identity, which confirms the place by itself.
+        let location = f.state.catalog.location("bak").unwrap();
+        let expected = if needs_confirmation(&location) {
+            BackupState::FirstTime
+        } else {
+            BackupState::Ready
+        };
+        assert_eq!((backup.side, &backup.state), (1, &expected));
+        assert!(backup.root.as_ref().is_some_and(|r| r.ends_with("bak")));
+        assert_eq!(backup.free_bytes.is_some(), cfg!(unix));
+    }
+
+    #[test]
+    fn a_missing_root_is_not_here() {
+        let f = fixture(&[("a", "1")], &[]);
+        let plan = f.plan(PlanRowsRequest::All).unwrap();
+        fs::remove_dir_all(f.dir.path().join("bak")).unwrap();
+        let views = f.state.plan_backups(plan).unwrap();
+        let status = LocationStatus::Missing;
+        assert_eq!(views[1].state, BackupState::NotHere { status });
+        assert_eq!((&views[1].root, views[1].free_bytes), (&None, None));
+    }
+
+    #[test]
+    fn a_removed_location_is_removed() {
+        let f = fixture(&[("a", "1")], &[]);
+        let plan = f.plan(PlanRowsRequest::All).unwrap();
+        f.state.catalog.remove_location("bak").unwrap();
+        let views = f.state.plan_backups(plan).unwrap();
+        assert_eq!(views[1].state, BackupState::Removed);
+        assert_eq!(views[0].state, BackupState::Ready);
     }
 }

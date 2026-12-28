@@ -133,7 +133,7 @@ impl AppState {
         })
     }
 
-    fn status(&self, location: &Location) -> Result<LocationStatus, ApiError> {
+    pub(crate) fn status(&self, location: &Location) -> Result<LocationStatus, ApiError> {
         let android = matches!(location.root, LocationRoot::Android { .. });
         Ok(match self.catalog.locate(&location.label)? {
             Whereabouts::Here(_) => LocationStatus::Connected,

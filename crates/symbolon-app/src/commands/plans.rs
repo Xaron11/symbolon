@@ -4,7 +4,7 @@ use super::{State, blocking};
 use crate::dto::Num;
 use crate::error::ApiError;
 use crate::plans::{
-    ActionFilterView, ActionView, NewPlanRequest, PlanHeaderView, PlanView, TickRequest,
+    ActionFilterView, ActionView, BackupView, NewPlanRequest, PlanHeaderView, PlanView, TickRequest,
 };
 
 #[tauri::command]
@@ -27,6 +27,15 @@ pub(crate) async fn plans_count(state: State<'_>) -> Result<Num<u64>, ApiError> 
 #[specta::specta]
 pub(crate) async fn plan_get(state: State<'_>, id: Num<i64>) -> Result<PlanView, ApiError> {
     blocking(&state, move |s| s.plan_get(id.0)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn plan_backups(
+    state: State<'_>,
+    id: Num<i64>,
+) -> Result<Vec<BackupView>, ApiError> {
+    blocking(&state, move |s| s.plan_backups(id.0)).await
 }
 
 #[tauri::command]

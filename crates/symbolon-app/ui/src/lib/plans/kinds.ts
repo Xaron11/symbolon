@@ -3,8 +3,11 @@ import type {
 	ActionView,
 	ChangeKind,
 	GroupView,
+	LocationStatus,
 	NoteView,
-	PlanStatus
+	PlanHeaderView,
+	PlanStatus,
+	Role
 } from '../api/index.ts';
 
 /** How a kind of change is shown. */
@@ -29,7 +32,7 @@ export const KINDS: readonly KindInfo[] = [
 	{
 		name: 'Extra',
 		label: 'Only in the backup',
-		change: 'Only in the backup',
+		change: 'Only in backup',
 		token: 'unverified',
 		hint: "Ticked files move to the backup's quarantine; nothing is deleted."
 	},
@@ -74,6 +77,29 @@ const PLAN_STATUS: Record<
 /** The badge of a plan's status. */
 export function planStatus(status: PlanStatus) {
 	return PLAN_STATUS[status];
+}
+
+/** What a plan copies, by name: "Laptop → USB, NAS". */
+export function planTitle(plan: PlanHeaderView): string {
+	const labels = (role: Role) => plan.sides.filter((s) => s.role === role).map((s) => s.label);
+	return `${labels('Source').join(', ')} → ${labels('Backup').join(', ')}`;
+}
+
+/** Why a location of a plan cannot be used now. */
+export function notHereText(status: LocationStatus): string {
+	switch (status.type) {
+		case 'Moved':
+			return `Found at ${status.to}; follow the move on its page`;
+		case 'Ambiguous':
+			return 'Found at several places; choose one on its page';
+		case 'OtherDevice':
+			return 'Another drive or folder is at its place';
+		case 'Connected':
+		case 'Missing':
+		case 'DeviceNotAttached':
+		case 'NotScannable':
+			return 'Not connected';
+	}
 }
 
 const ACTION_STATUS: Record<ActionStatus, string> = {

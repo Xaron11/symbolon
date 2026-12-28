@@ -1,13 +1,22 @@
 <!-- Spec: docs/design/screens/plan-review.md -->
 <script lang="ts">
-	import type { ActionFilter, ChangeKind, GroupView, PlanSideView } from '../api/index.ts';
+	import { TriangleAlert } from '@lucide/svelte';
+	import type {
+		ActionFilter,
+		BackupView,
+		ChangeKind,
+		GroupView,
+		PlanSideView
+	} from '../api/index.ts';
 	import { formatBytes } from '../format';
-	import { groupTick, KINDS } from './kinds';
+	import { groupTick, KINDS, notHereText } from './kinds';
 
 	interface Props {
 		side: PlanSideView;
 		/** The changes on this backup. */
 		groups: readonly GroupView[];
+		/** Where it is now; undefined until it answered. */
+		now?: BackupView | undefined;
 		readonly: boolean;
 		/** Ticks or unticks the changes of a kind that need no look. */
 		ontick: (kind: ChangeKind, ticked: boolean) => void;
@@ -15,7 +24,7 @@
 		onshow: (filter: Pick<ActionFilter, 'kind' | 'noted'>) => void;
 	}
 
-	let { side, groups, readonly, ontick, onshow }: Props = $props();
+	let { side, groups, now, readonly, ontick, onshow }: Props = $props();
 	const id = $props.id();
 	const count = new Intl.NumberFormat('en-US');
 	const copied = $derived(
@@ -23,6 +32,17 @@
 			.filter((g) => g.kind === 'New' || g.kind === 'Changed')
 			.reduce((sum, g) => sum + g.tickedBytes, 0)
 	);
+	const free = $derived.by(() => {
+		if (!now || now.state.type === 'NotHere' || now.state.type === 'Removed') return '';
+		return now.freeBytes === null
+			? ' · Free space unknown'
+			: ` · ${formatBytes(now.freeBytes)} free`;
+	});
+	const warning = $derived.by(() => {
+		if (now?.state.type === 'NotHere') return notHereText(now.state.status);
+		const room = now?.freeBytes ?? null;
+		return !readonly && room !== null && room < copied ? 'Not enough space' : undefined;
+	});
 	const shown = $derived(
 		KINDS.flatMap((info) => {
 			const group = groups.find((g) => g.kind === info.name && g.actions > 0);
@@ -40,7 +60,10 @@
 			{side.subpath ? `${side.root}/${side.subpath}` : side.root}
 		</span>
 	</header>
-	<p class="space">{formatBytes(copied)} to copy</p>
+	{#if !readonly}<p class="space">{formatBytes(copied)} to copy{free}</p>{/if}
+	{#if warning}
+		<p class="warning"><TriangleAlert aria-hidden="true" /><span>{warning}</span></p>
+	{/if}
 	<ul>
 		{#each shown as { info, group, tick } (info.name)}
 			<li>
@@ -129,6 +152,20 @@
 		color: var(--sy-color-text-secondary);
 	}
 
+	.warning {
+		display: flex;
+		align-items: center;
+		gap: var(--sy-space-4);
+		margin: 0;
+		color: var(--sy-status-warning-fg);
+	}
+
+	.warning :global(svg) {
+		width: var(--sy-icon-size-sm);
+		height: var(--sy-icon-size-sm);
+		flex: none;
+	}
+
 	ul {
 		display: grid;
 		grid-template-columns: var(--sy-icon-size-md) 1fr auto auto;
@@ -186,6 +223,7 @@
 	}
 
 	.number {
+		padding-left: var(--sy-space-8);
 		text-align: end;
 	}
 

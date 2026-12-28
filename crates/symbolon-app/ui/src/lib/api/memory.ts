@@ -3,6 +3,7 @@ import { ApiError } from './errors';
 import type {
 	ActionFilter,
 	ActionView,
+	BackupView,
 	BrowseChange,
 	CompareRowView,
 	DeviceView,
@@ -39,6 +40,8 @@ export interface MemoryComparison {
 export interface MemoryPlan {
 	view: PlanView;
 	actions: ActionView[];
+	/** Where its sides are now; none by default. */
+	backups?: BackupView[];
 }
 
 /** The data a memory backend serves; tests change it between calls. */
@@ -337,6 +340,7 @@ export function createMemoryBackend(seed: MemorySeed = {}): MemoryBackend {
 				),
 			count: () => resolve(() => (seed.plans ?? []).length),
 			get: (id) => resolve(() => (record('plans.get', id), structuredClone(plan(id).view))),
+			backups: (id) => resolve(() => (record('plans.backups', id), plan(id).backups ?? [])),
 			discard: (id) =>
 				resolve(() => {
 					record('plans.discard', id);

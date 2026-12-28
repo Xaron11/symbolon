@@ -2,6 +2,7 @@ import type {
 	ActionFilter,
 	ActionView,
 	ApiFilter,
+	BackupView,
 	BrowseChange,
 	CompareOpened,
 	CompareRequest,
@@ -115,6 +116,8 @@ export interface Backend {
 		list(offset: number, limit: number): Promise<PlanHeaderView[]>;
 		count(): Promise<number>;
 		get(id: number): Promise<PlanView>;
+		/** Where the source and the backups are now; a sleeping drive can take seconds to answer. */
+		backups(id: number): Promise<BackupView[]>;
 		discard(id: number): Promise<void>;
 		actionCount(id: number, filter: ActionFilter): Promise<number>;
 		/** Changes matching `filter`, in the order they are applied. */

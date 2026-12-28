@@ -45,6 +45,7 @@ export const commands = {
 	plansList: (offset: Num, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<PlanHeaderView_Serialize[]>("plans_list", { offset, limit }, options),
 	plansCount: (options?: InvokeOptions) => __TAURI_INVOKE<Num>("plans_count", undefined, options),
 	planGet: (id: Num, options?: InvokeOptions) => __TAURI_INVOKE<PlanView_Serialize>("plan_get", { id }, options),
+	planBackups: (id: Num, options?: InvokeOptions) => __TAURI_INVOKE<BackupView_Serialize[]>("plan_backups", { id }, options),
 	planDiscard: (id: Num, options?: InvokeOptions) => __TAURI_INVOKE<null>("plan_discard", { id }, options),
 	planActionCount: (id: Num, filter: ActionFilterView_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Num>("plan_action_count", { id, filter }, options),
 	planActions: (id: Num, filter: ActionFilterView_Deserialize, offset: Num, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<ActionView_Serialize[]>("plan_actions", { id, filter, offset, limit }, options),
@@ -153,6 +154,38 @@ export type ApiFilter_Serialize = {
 	maxSize: Num | null,
 	/**  Exactly these sides (indices into the comparison's sides) hold the row. */
 	presence: number[] | null,
+};
+
+/**  Whether a side of a plan can be read or written now. */
+export type BackupState = { type: "Ready" } | 
+/**  A backup that nothing identifies yet: people have to say that it is the right folder. */
+{ type: "FirstTime" } | { type: "NotHere"; status: LocationStatus } | 
+/**  Its location was removed from the catalog. */
+{ type: "Removed" };
+
+/**  Where a side of a plan is now. */
+export type BackupView = BackupView_Serialize | BackupView_Deserialize;
+
+/**  Where a side of a plan is now. */
+export type BackupView_Deserialize = {
+	/**  Index into the plan's sides. */
+	side: number,
+	/**  Its folder, when it is here. */
+	root?: string | null,
+	state: BackupState,
+	/**  Free space on a backup, when it is known. */
+	freeBytes?: number | null,
+};
+
+/**  Where a side of a plan is now. */
+export type BackupView_Serialize = {
+	/**  Index into the plan's sides. */
+	side: number,
+	/**  Its folder, when it is here. */
+	root: string | null,
+	state: BackupState,
+	/**  Free space on a backup, when it is known. */
+	freeBytes: number | null,
 };
 
 /**  A location's catalog changed under a browser: re-read what is shown. */

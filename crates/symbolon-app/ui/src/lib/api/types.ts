@@ -82,6 +82,8 @@ export type PlanSideView = B.PlanSideView;
 export type PlanHeaderView = B.PlanHeaderView_Serialize;
 /** A plan with its totals. */
 export type PlanView = B.PlanView_Serialize;
+/** Where a side of a plan is now, and how much room it has. */
+export type BackupView = B.BackupView_Serialize;
 /** The changes of one kind on one backup. */
 export type GroupView = B.GroupView;
 /** One change of a plan. */

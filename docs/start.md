@@ -197,7 +197,7 @@ Read-only is the priority. When writes arrive (M7), they must be safe by constru
   - **Locations**: saved locations, connection status, last scan, hash policy, scan/rescan buttons.
   - **Scan progress**: live files/bytes/rate, per-location, cancel/pause; results browsable while scanning.
   - **Compare**: pick 2+ locations, summary dashboard (Chart.js pie/doughnut of identical / different / only-in-X / moved / duplicates, bar charts by size or extension), then expandable tree and list drill-down per category.
-  - **Plan review** (M7).
+  - **Plans** (M7): make a plan from a comparison, review what would change on each backup and tick what to apply.
 - Large lists use virtualization and server-side (Rust) pagination. Streaming events via Tauri events/channels.
 - Keep the UI minimal-bloat: no heavy component framework unless an ADR justifies it.
 - Design for dark mode and keyboard navigation. Windows-compatible styling.

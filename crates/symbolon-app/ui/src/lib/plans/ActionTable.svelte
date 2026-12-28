@@ -37,27 +37,31 @@
 			header: 'Change',
 			cell: (a: ActionView) => kindInfo(a.kind).change,
 			marker: (a: ActionView) => `var(--sy-category-${kindInfo(a.kind).token}-fg)`,
-			width: 160
+			width: 140
 		},
-		{
-			id: 'backup',
-			header: 'Backup',
-			cell: (a: ActionView) => plan.sides[a.side]?.label ?? '',
-			width: 120
-		},
+		...(plan.sides.filter((s) => s.role === 'Backup').length > 1
+			? [
+					{
+						id: 'backup',
+						header: 'Backup',
+						cell: (a: ActionView) => plan.sides[a.side]?.label ?? '',
+						width: 90
+					}
+				]
+			: []),
 		{
 			id: 'size',
 			header: 'Size',
 			cell: (a: ActionView) => (a.size === null ? '' : formatBytes(a.size)),
 			mono: true,
 			align: 'end',
-			width: 90
+			width: 80
 		},
 		{
 			id: 'note',
 			header: 'Note',
 			cell: (a: ActionView) => (a.note === null ? '' : noteText(a.note)),
-			width: 220
+			width: 180
 		},
 		...(readonly
 			? [{ id: 'status', header: 'Status', cell: (a: ActionView) => actionStatusText(a) }]

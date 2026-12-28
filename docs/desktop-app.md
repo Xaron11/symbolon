@@ -1,6 +1,6 @@
 # Desktop app
 
-The desktop app does everything the CLI does, with screens for locations, scans and comparisons. It uses the same catalog as the CLI, so locations added in one appear in the other.
+The desktop app does everything the CLI does, with screens for locations, scans, comparisons and plans. It uses the same catalog as the CLI, so locations added in one appear in the other.
 
 ## Installing
 

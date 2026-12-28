@@ -37,7 +37,9 @@ describe('Shell', () => {
 		const navigate = shell();
 		await user.keyboard('gc');
 		await user.keyboard('{Control>}2{/Control}');
-		expect(navigate.mock.calls).toEqual([['/compare'], ['/scans']]);
+		await user.keyboard('gp');
+		await user.keyboard('{Control>}4{/Control}');
+		expect(navigate.mock.calls).toEqual([['/compare'], ['/scans'], ['/plans'], ['/plans']]);
 	});
 
 	it('toggles the sidebar with Ctrl+B', async () => {

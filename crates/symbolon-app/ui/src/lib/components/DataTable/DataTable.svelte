@@ -221,6 +221,7 @@
 			case 'nav.locations':
 			case 'nav.scans':
 			case 'nav.compare':
+			case 'nav.plans':
 			case 'sidebar.toggle':
 				forwardGlobal?.(action);
 				break;

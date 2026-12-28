@@ -45,6 +45,7 @@ pub(crate) fn builder() -> Builder<tauri::Wry> {
         plans::plans_list,
         plans::plans_count,
         plans::plan_get,
+        plans::plan_backups,
         plans::plan_discard,
         plans::plan_action_count,
         plans::plan_actions,

@@ -102,6 +102,7 @@ export function createTauriBackend(): Backend {
 			list: (offset, limit) => call(commands.plansList(offset, limit)),
 			count: () => call(commands.plansCount()),
 			get: (id) => call(commands.planGet(id)),
+			backups: (id) => call(commands.planBackups(id)),
 			discard: (id) => done(commands.planDiscard(id)),
 			actionCount: (id, filter) => call(commands.planActionCount(id, filter)),
 			actions: (id, filter, offset, limit) => call(commands.planActions(id, filter, offset, limit)),

@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
-import type { ActionView, GroupView, MemoryPlan, PlanStatus } from '../api/index.ts';
+import { describe, expect, it, vi } from 'vitest';
+import type { ActionView, BackupView, GroupView, MemoryPlan, PlanStatus } from '../api/index.ts';
 import { expectNoAxeViolations } from '../../test/axe';
 import { renderWithBackend } from '../../test/backend';
 import { toasts } from '../feedback/toasts.svelte';
@@ -75,14 +75,17 @@ function plan(status: PlanStatus = 'Draft'): MemoryPlan {
 	};
 }
 
-function review(status?: PlanStatus, planId = 7) {
-	const rendered = renderWithBackend(PlanDetail, { planId }, { plans: [plan(status)] });
+function review(status?: PlanStatus, planId = 7, prepare?: (plan: MemoryPlan) => void) {
+	const stored = plan(status);
+	prepare?.(stored);
+	const navigate = vi.fn();
+	const rendered = renderWithBackend(PlanDetail, { planId, navigate }, { plans: [stored] });
 	const user = userEvent.setup();
 	const card = async (name: string) => within(await screen.findByRole('region', { name }));
 	const calls = (method: string) =>
 		rendered.backend.calls.filter((c) => c.method === method).map((c) => c.args);
 	const lastShown = () => calls('plans.actions').at(-1)?.[1];
-	return { ...rendered, user, card, calls, lastShown };
+	return { ...rendered, navigate, user, card, calls, lastShown };
 }
 const rowBox = (name: string) => screen.findByRole<HTMLInputElement>('checkbox', { name });
 
@@ -188,6 +191,69 @@ describe('plan review', () => {
 		await user.click(usb.getByRole('checkbox', { name: 'Changed files' }));
 		expect(await screen.findByText('Discarded')).toBeTruthy();
 		expect(toasts.items.at(-1)?.message).toContain('can no longer be changed');
+	});
+
+	const backup = (over: Partial<BackupView>): BackupView => ({
+		side: 1,
+		root: '/media/usb',
+		state: { type: 'Ready' },
+		freeBytes: 9 * 1024 ** 3,
+		...over
+	});
+
+	it('compares what is to be copied with the free space', async () => {
+		const { card } = review('Draft', 7, (p) => {
+			const [usb] = p.view.groups;
+			if (usb) usb.tickedBytes = 12 * 1024 ** 3;
+			p.backups = [backup({}), backup({ side: 2, freeBytes: null })];
+		});
+		const usb = await card('USB');
+		expect(usb.getByText(/12\.0 GiB to copy · 9\.0 GiB free/)).toBeTruthy();
+		expect(usb.getByText('Not enough space')).toBeTruthy();
+		const nas = await card('NAS');
+		expect(nas.getByText(/Free space unknown/)).toBeTruthy();
+		expect(nas.queryByText('Not enough space')).toBeNull();
+	});
+
+	it('says which backup is not here', async () => {
+		const { card } = review('Draft', 7, (p) => {
+			p.backups = [
+				backup({
+					root: null,
+					freeBytes: null,
+					state: { type: 'NotHere', status: { type: 'Missing' } }
+				})
+			];
+		});
+		expect((await card('USB')).getByText('Not connected')).toBeTruthy();
+	});
+
+	it('says when the source was removed', async () => {
+		review('Draft', 7, (p) => {
+			const [source] = p.view.header.sides;
+			if (source) source.removed = true;
+		});
+		expect(
+			await screen.findByText('Laptop was removed from Symbolon. Make a new plan.')
+		).toBeTruthy();
+	});
+
+	it('discards a draft after asking', async () => {
+		const { user, calls, navigate } = review();
+		await user.click(await screen.findByRole('button', { name: 'Discard…' }));
+		expect(calls('plans.discard')).toEqual([]);
+		const dialog = within(await screen.findByRole('dialog', { name: 'Discard this plan?' }));
+		await user.click(dialog.getByRole('button', { name: 'Discard plan' }));
+		await waitFor(() => {
+			expect(navigate).toHaveBeenCalledWith('/plans');
+		});
+		expect(calls('plans.discard')).toEqual([[7]]);
+	});
+
+	it('cannot discard a plan that was applied', async () => {
+		review('Applied');
+		await screen.findByText('Applied');
+		expect(screen.queryByRole('button', { name: 'Discard…' })).toBeNull();
 	});
 
 	it('says when there is no such plan', async () => {

@@ -58,6 +58,7 @@
     - [Compare screen](design/screens/compare-screen.md)
     - [Drill-down](design/screens/drill-down.md)
     - [Row details](design/screens/row-detail.md)
+    - [Plans screen](design/screens/plans.md)
     - [Plan review](design/screens/plan-review.md)
 - [Decision records](adr/index.md)
   - [Template](adr/0000-template.md)

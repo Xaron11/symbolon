@@ -6,6 +6,7 @@
 		toApiError,
 		type ActionFilter,
 		type ActionView,
+		type BackupView,
 		type ChangeKind,
 		type PlanView,
 		type TickRequest
@@ -24,15 +25,24 @@
 	import { explain } from '../locations/status';
 	import ActionTable from './ActionTable.svelte';
 	import BackupCard from './BackupCard.svelte';
-	import { cleanFolder, KINDS, planStatus } from './kinds';
+	import DiscardDialog from './DiscardDialog.svelte';
+	import { cleanFolder, KINDS, planStatus, planTitle } from './kinds';
 
-	let { planId }: { planId: number } = $props();
+	interface Props {
+		planId: number;
+		/** Opens a route: the list, after discarding. */
+		navigate: (href: string) => void;
+	}
+
+	let { planId, navigate }: Props = $props();
 	const api = backend();
 	const count = new Intl.NumberFormat('en-US');
 	const changes = createChangeHub();
 
 	// null: there is no such plan.
 	let plan = $state.raw<PlanView | null | undefined>(undefined);
+	let places = $state.raw<readonly BackupView[]>([]);
+	let discarding = $state(false);
 	let loadError = $state<string | undefined>(undefined);
 	let shown = $state<number | undefined>(undefined);
 	let kind = $state<ChangeKind | 'all'>('all');
@@ -54,10 +64,9 @@
 			side.role === 'Backup' ? [{ side, index }] : []
 		)
 	);
-	const title = $derived.by(() => {
-		const source = plan?.header.sides.find((s) => s.role === 'Source');
-		return `${source?.label ?? ''} → ${backups.map((b) => b.side.label).join(', ')}`;
-	});
+	const removed = $derived(
+		(plan?.header.sides ?? []).filter((s) => s.removed && s.role !== 'CompareOnly')
+	);
 
 	// Answers can overtake each other; only the latest question counts.
 	let asked = 0;
@@ -75,8 +84,17 @@
 	}
 
 	$effect(() => {
-		if (Number.isSafeInteger(planId)) void load();
-		else plan = null;
+		if (!Number.isSafeInteger(planId)) {
+			plan = null;
+			return;
+		}
+		void load();
+		// Apart from the plan, which does not wait for a sleeping drive. Without an answer the
+		// cards say nothing about it.
+		api.plans.backups(planId).then(
+			(answer) => (places = answer),
+			() => undefined
+		);
 	});
 
 	$effect(() => {
@@ -126,7 +144,7 @@
 		<Breadcrumb trail={[{ label: 'Plans', href: '/plans' }]} current="Plan {planId}" />
 		<header class="head">
 			<div class="name">
-				<h2>{title}</h2>
+				<h2>{planTitle(plan.header)}</h2>
 				<Badge tone={status.tone}>{status.label}</Badge>
 			</div>
 			<p class="meta">
@@ -134,12 +152,36 @@
 					? ''
 					: ' Nothing is written until you apply it.'}
 			</p>
+			{#if !readonly}
+				<div class="actions">
+					<Button
+						onclick={() => {
+							discarding = true;
+						}}
+					>
+						Discard…
+					</Button>
+				</div>
+			{/if}
 		</header>
+		{#if !readonly}
+			{#each removed as side (side.label)}
+				<Alert tone="warning" title="{side.label} was removed from Symbolon. Make a new plan." />
+			{/each}
+			<DiscardDialog
+				bind:open={discarding}
+				{planId}
+				ondiscarded={() => {
+					navigate('/plans');
+				}}
+			/>
+		{/if}
 		<div class="cards">
 			{#each backups as { side, index } (index)}
 				<BackupCard
 					{side}
 					groups={plan.groups.filter((g) => g.side === index)}
+					now={places.find((p) => p.side === index)}
 					{readonly}
 					ontick={(group: ChangeKind, ticked: boolean) =>
 						void tick(
@@ -226,6 +268,14 @@
 
 	.head {
 		display: grid;
+		grid-template-columns: 1fr auto;
+		gap: var(--sy-space-8);
+	}
+
+	.actions {
+		display: flex;
+		grid-area: 1 / 2 / span 2;
+		align-items: start;
 		gap: var(--sy-space-8);
 	}
 
@@ -253,8 +303,10 @@
 		gap: var(--sy-space-12);
 	}
 
+	/* A wide table scrolls inside its frame instead of widening the page. */
 	.changes {
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		gap: var(--sy-space-12);
 	}
 
