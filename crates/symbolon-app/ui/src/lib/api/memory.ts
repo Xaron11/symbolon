@@ -1,6 +1,8 @@
 import type { Backend } from './backend';
 import { ApiError } from './errors';
 import type {
+	ActionFilter,
+	ActionView,
 	BrowseChange,
 	CompareRowView,
 	DeviceView,
@@ -9,10 +11,12 @@ import type {
 	EntryView,
 	ExtensionView,
 	LocationView,
+	PlanView,
 	RecentScanView,
 	ScanUpdate,
 	SizeBucketView,
 	SummaryView,
+	TickRequest,
 	TreeNodeView,
 	VerifyUpdate,
 	WarningView
@@ -31,6 +35,12 @@ export interface MemoryComparison {
 	duplicateTotals?: DuplicateTotalsView[];
 }
 
+/** A stored plan. Its groups are given, and kept in step with the ticks of `actions`. */
+export interface MemoryPlan {
+	view: PlanView;
+	actions: ActionView[];
+}
+
 /** The data a memory backend serves; tests change it between calls. */
 export interface MemorySeed {
 	locations?: LocationView[];
@@ -41,6 +51,10 @@ export interface MemorySeed {
 	/** Entries by location label, then by parent key (`''` for the root). */
 	entries?: Record<string, Record<string, EntryView[]>>;
 	comparison?: MemoryComparison;
+	/** Newest first. */
+	plans?: MemoryPlan[];
+	/** What making a plan does: the new id, or an error. */
+	createdPlan?: number | ApiError;
 	/** What the folder picker returns; undefined means cancelled. */
 	pickedFolder?: string;
 }
@@ -85,6 +99,17 @@ export function createMemoryBackend(seed: MemorySeed = {}): MemoryBackend {
 	const comparison = (id: number) => {
 		if (!open.has(id) || !seed.comparison) throw notFound(`comparison ${String(id)}`);
 		return seed.comparison;
+	};
+	const plan = (id: number) => {
+		const found = seed.plans?.find((p) => p.view.header.id === id);
+		if (!found) throw notFound(`plan ${String(id)}`);
+		return found;
+	};
+	const draft = (id: number) => {
+		const found = plan(id);
+		if (found.view.header.status !== 'Draft')
+			throw new ApiError('PlanChanged', `plan ${String(id)} can no longer be changed`);
+		return found;
 	};
 	const page = <T>(items: readonly T[], offset: number, limit: number) =>
 		items.slice(offset, offset + limit);
@@ -301,6 +326,43 @@ export function createMemoryBackend(seed: MemorySeed = {}): MemoryBackend {
 				resolve(() => page(comparison(id).duplicates?.[side] ?? [], offset, limit)),
 			duplicateTotals: (id) => resolve(() => comparison(id).duplicateTotals ?? [])
 		},
+		plans: {
+			list: (offset, limit) =>
+				resolve(() =>
+					page(
+						(seed.plans ?? []).map((p) => p.view.header),
+						offset,
+						limit
+					)
+				),
+			count: () => resolve(() => (seed.plans ?? []).length),
+			get: (id) => resolve(() => (record('plans.get', id), structuredClone(plan(id).view))),
+			discard: (id) =>
+				resolve(() => {
+					record('plans.discard', id);
+					const found = draft(id);
+					found.view.header.status = 'Discarded';
+					found.view.groups = [];
+					found.actions = [];
+				}),
+			actionCount: (id, filter) => resolve(() => plan(id).actions.filter(shows(filter)).length),
+			actions: (id, filter, offset, limit) =>
+				resolve(() => {
+					record('plans.actions', id, filter, offset, limit);
+					return structuredClone(page(plan(id).actions.filter(shows(filter)), offset, limit));
+				}),
+			tick: (id, request, ticked) =>
+				resolve(() => {
+					record('plans.tick', id, request, ticked);
+					return tick(draft(id), request, ticked);
+				}),
+			create: (request) =>
+				resolve(() => {
+					record('plans.create', request);
+					if (seed.createdPlan instanceof ApiError) throw seed.createdPlan;
+					return seed.createdPlan ?? 1;
+				})
+		},
 		emitScan(label, update) {
 			latest.set(label, update);
 			for (const listener of scanListeners.get(label) ?? []) listener(update);
@@ -320,6 +382,39 @@ export function createMemoryBackend(seed: MemorySeed = {}): MemoryBackend {
 		}
 	};
 	return backend;
+}
+
+/** Whether `filter` shows an action, as the backend decides it. */
+function shows(filter: ActionFilter): (action: ActionView) => boolean {
+	const under = filter.under ?? '';
+	const beneath = (path: string) => path === under || path.startsWith(`${under}/`);
+	return (a) =>
+		(filter.kind == null || a.kind === filter.kind) &&
+		(filter.side == null || a.side === filter.side) &&
+		(filter.noted == null || (a.note !== null) === filter.noted) &&
+		(filter.ticked == null || a.ticked === filter.ticked) &&
+		(!filter.leftAlone || a.status === 'Skipped' || a.status === 'Failed') &&
+		(under === '' || beneath(a.path) || (a.from !== null && beneath(a.from)));
+}
+
+function tick(plan: MemoryPlan, request: TickRequest, ticked: boolean): number {
+	const chosen =
+		request.type === 'Matching'
+			? shows(request.filter)
+			: (a: ActionView) => request.ids.includes(a.id);
+	const changed = plan.actions.filter(
+		(a) => a.kind !== 'Problem' && a.ticked !== ticked && chosen(a)
+	);
+	const by = ticked ? 1 : -1;
+	for (const action of changed) {
+		action.ticked = ticked;
+		const group = plan.view.groups.find((g) => g.kind === action.kind && g.side === action.side);
+		if (!group) continue;
+		group.ticked += by;
+		group.tickedBytes += by * (action.size ?? 0);
+		if (action.note !== null) group.notedTicked += by;
+	}
+	return changed.length;
 }
 
 function filtered(rows: readonly CompareRowView[], categories: readonly string[] | undefined) {

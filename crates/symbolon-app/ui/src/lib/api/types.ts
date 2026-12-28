@@ -66,5 +66,33 @@ export type DuplicateSetView = B.DuplicateSetView_Serialize;
 export type DuplicateTotalsView = B.DuplicateTotalsView;
 /** Background verification of a comparison. */
 export type VerifyUpdate = B.VerifyUpdate;
+/** What a side of a plan is for. */
+export type Role = B.RoleView;
+/** Where a plan is in its life. */
+export type PlanStatus = B.PlanStatusView;
+/** What a change does to the backup. */
+export type ChangeKind = B.ChangeKind;
+/** How far a change got. */
+export type ActionStatus = B.ActionStatusView;
+/** Why a change needs a look, or what the problem is. */
+export type NoteView = B.NoteView;
+/** One side of a plan. */
+export type PlanSideView = B.PlanSideView;
+/** A plan as a list shows it. */
+export type PlanHeaderView = B.PlanHeaderView_Serialize;
+/** A plan with its totals. */
+export type PlanView = B.PlanView_Serialize;
+/** The changes of one kind on one backup. */
+export type GroupView = B.GroupView;
+/** One change of a plan. */
+export type ActionView = B.ActionView_Serialize;
+/** Which changes to show; unset fields match everything. */
+export type ActionFilter = B.ActionFilterView_Deserialize;
+/** The changes to tick or untick. */
+export type TickRequest = B.TickRequest_Deserialize;
+/** Which rows of a comparison to plan. */
+export type PlanRowsRequest = B.PlanRowsRequest_Deserialize;
+/** The Make a plan dialog. */
+export type NewPlanRequest = B.NewPlanRequest_Deserialize;
 /** What went wrong in a command. */
 export type ErrorKind = B.ErrorKind;
