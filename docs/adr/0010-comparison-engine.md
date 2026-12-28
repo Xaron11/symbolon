@@ -42,10 +42,11 @@ Every compared file belongs to exactly one row.
 `Comparison::hash_needs` returns the entries whose digests would change a category, using what the catalog already knows:
 
 - **Candidates:** path rows with |P| ≥ 2 and one size; _Only in_ files whose size matches an _Only in_ file with a disjoint presence set (possible moves); size collisions within a side when duplicates are requested. Files whose size is unique among the candidates are never read.
+- **Lookup:** partners are searched among the distinct sizes, partial digests and presence sets, never file by file, so thousands of files of one size cost no more than files of different sizes. Move matching does the same with full digests.
 - **Tier 1, partial:** candidates without a partial digest. Files of at most `2 × PARTIAL_BLOCK` bytes go straight to a full digest, since a partial digest would read the whole file anyway.
 - **Tier 2, full:** candidates whose partial digest still matches another candidate's.
 
-Hashing reuses the scanner's pipeline (thread pool, single writer, re-check after hashing, guarded updates, events, cancel). A location that cannot be read leaves its rows unverified instead of failing the comparison. `Comparison::refresh` re-reads the catalog and reclassifies; a client loops `hash_needs` → hash → `refresh` (at most two rounds).
+Hashing reuses the scanner's pipeline (thread pool, single writer, re-check after hashing, guarded updates, events, cancel). `Comparison::stop_when` also interrupts the lookup itself, but never `refresh`, so results stay complete. A location that cannot be read leaves its rows unverified instead of failing the comparison. `Comparison::refresh` re-reads the catalog and reclassifies; a client loops `hash_needs` → hash → `refresh` (at most two rounds).
 
 ### Evaluation and results
 

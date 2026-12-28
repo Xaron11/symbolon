@@ -286,3 +286,103 @@ fn plans_with_200k_actions_can_be_paged() {
         "{count} actions: planned in {planned:.2?}, last page in {read:.1?}, copies counted in {counted:.1?}, unticked in {ticked:.2?}"
     );
 }
+
+/// Location `label` with `FILES` files, every other one with the size and content that `shared`
+/// gives, the rest all different.
+fn add_same_size(catalog: &Catalog, dir: &std::path::Path, label: &str, shared: Shared) {
+    let root = dir.join(label);
+    std::fs::create_dir(&root).expect("root");
+    let location = catalog
+        .add_location(NewLocation::local(label, &root))
+        .expect("location");
+    let mut conn = Connection::open(catalog.path()).expect("connect");
+    let tx = conn.transaction().expect("tx");
+    {
+        let mut insert = tx
+            .prepare(
+                "INSERT INTO entries (location_id, rel_path_raw, path_key, parent_key, kind, size, mtime_ns, hash_partial, hash_full, seen_scan_id)
+                 VALUES (?1, CAST(?2 AS BLOB), ?2, ?3, 'file', ?4, 0, ?5, ?6, 1)",
+            )
+            .expect("prepare");
+        for i in 0..FILES {
+            let parent = format!("{label}{:05}", i / PER_DIR);
+            let same = i % 2 == 0;
+            let digest = |text: String| hash_bytes(HashAlgo::Blake3, text.as_bytes());
+            let own = digest(format!("content {i}"));
+            let (size, partial, full) = match shared {
+                Shared::Nothing => (1_000_000 + i, None, None),
+                _ if !same => (1_000_000 + i, None, None),
+                Shared::Size => (500_000, None, None),
+                // Half with a partial digest, as after cancelled hashing.
+                Shared::SizeSomePartial => (500_000, (i % 4 == 0).then_some(own), None),
+                Shared::Content => (500_000, None, Some(digest("same".to_owned()))),
+            };
+            insert
+                .execute(params![
+                    location.id.get(),
+                    format!("{parent}/f{i:07}"),
+                    parent,
+                    size,
+                    partial.as_ref().map(symbolon_core::hash::Digest::as_bytes),
+                    full.as_ref().map(symbolon_core::hash::Digest::as_bytes),
+                ])
+                .expect("insert");
+        }
+    }
+    tx.commit().expect("commit");
+}
+
+/// What half the files of a location have in common.
+#[derive(Debug, Clone, Copy)]
+enum Shared {
+    Nothing,
+    Size,
+    SizeSomePartial,
+    Content,
+}
+
+#[test]
+#[ignore = "builds 200k-entry locations; run with `just test-acceptance`"]
+fn large_groups_of_one_size_are_planned_quickly() {
+    // A search of the whole group for each file would take minutes, in any build.
+    let limit = if cfg!(debug_assertions) { 60.0 } else { 5.0 };
+    for (left, right, duplicates) in [
+        (Shared::Nothing, None, false),
+        (Shared::Size, None, false),
+        (Shared::SizeSomePartial, None, false),
+        (Shared::SizeSomePartial, None, true),
+        (Shared::Content, None, true),
+        (Shared::Content, Some(Shared::Content), false),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let catalog = Catalog::open(dir.path().join("catalog.db")).expect("open");
+        add_same_size(&catalog, dir.path(), "a", left);
+        if let Some(right) = right {
+            add_same_size(&catalog, dir.path(), "b", right);
+        } else {
+            let root = dir.path().join("b");
+            std::fs::create_dir(&root).expect("root");
+            catalog
+                .add_location(NewLocation::local("b", &root))
+                .expect("location");
+        }
+        let started = Instant::now();
+        let cmp = Comparison::new(
+            &catalog,
+            &[Side::location("a"), Side::location("b")],
+            CompareOptions::default().duplicates(duplicates),
+        )
+        .expect("compare");
+        let compared = started.elapsed();
+        let started = Instant::now();
+        let needs = cmp.hash_needs().expect("needs");
+        let planned = started.elapsed();
+        let files: u64 = needs.iter().map(|n| n.partial_files + n.full_files).sum();
+        let name = format!("{left:?} against {right:?}, duplicates {duplicates}");
+        eprintln!(
+            "{name}: compared in {compared:.2?}, {files} files to hash found in {planned:.2?}"
+        );
+        let took = (compared + planned).as_secs_f64();
+        assert!(took < limit, "{name}: took {took:.1} s");
+    }
+}

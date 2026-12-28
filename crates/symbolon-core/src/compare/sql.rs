@@ -102,18 +102,30 @@ pub(super) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
 const FILE_INDEXES: &str = "
     CREATE INDEX temp.cmp_files_norm ON cmp_files (norm, side);
     CREATE INDEX temp.cmp_files_row ON cmp_files (row_id) WHERE row_id IS NOT NULL;";
-/// Only hashing on demand and duplicate listings need these, so they are built on first use.
-pub(super) const LOOKUP_INDEXES: &str = "
-    CREATE INDEX IF NOT EXISTS temp.cmp_files_size ON cmp_files (size, side);
+/// Only duplicate listings need this, so it is built on first use.
+const DIGEST_INDEX: &str = "
     CREATE INDEX IF NOT EXISTS temp.cmp_files_full ON cmp_files (side, full);";
+/// What an only-in file can be a possible move of: the distinct sizes, partial digests and
+/// presence sets of the only-in files. Searching these instead of the files keeps planning
+/// linear when thousands of files have the same size.
+pub(super) const MOVE_PARTNERS: &str = "
+    DROP TABLE IF EXISTS temp.cmp_partners;
+    DROP TABLE IF EXISTS temp.cmp_partner_sizes;
+    CREATE TEMP TABLE cmp_partners AS
+    SELECT DISTINCT f.size, f.partial, r.presence
+    FROM temp.cmp_files f JOIN temp.cmp_rows r ON r.sort_key = f.norm AND f.row_id IS NULL
+    WHERE r.category = 'only_in' AND f.kind = 'file';
+    CREATE INDEX temp.cmp_partners_key ON cmp_partners (size, partial, presence);
+    CREATE TEMP TABLE cmp_partner_sizes AS
+    SELECT DISTINCT size, presence FROM temp.cmp_partners;
+    CREATE INDEX temp.cmp_partner_sizes_key ON cmp_partner_sizes (size, presence);";
 const DROP_FILE_INDEXES: &str = "
     DROP INDEX IF EXISTS temp.cmp_files_norm;
-    DROP INDEX IF EXISTS temp.cmp_files_size;
     DROP INDEX IF EXISTS temp.cmp_files_full;
     DROP INDEX IF EXISTS temp.cmp_files_row;";
 const ROW_INDEXES: &str = "
     CREATE INDEX temp.cmp_rows_order ON cmp_rows (sort_key, id);
-    CREATE INDEX temp.cmp_rows_digest ON cmp_rows (digest) WHERE digest IS NOT NULL;";
+    CREATE INDEX temp.cmp_rows_digest ON cmp_rows (digest, category) WHERE digest IS NOT NULL;";
 /// Indexes for the size orders, built on the first page read in that order (most comparisons
 /// are never sorted by size) and dropped with the row indexes.
 const SIZE_ASC_INDEX: &str = "CREATE INDEX IF NOT EXISTS temp.cmp_rows_size_asc
@@ -252,16 +264,23 @@ pub(super) fn classify(
 /// moved or renamed row per digest (ADR-0010).
 ///
 /// Files of path rows are found by `norm = sort_key`; only files of move rows carry a `row_id`.
+/// Partners are looked up among the distinct presence sets of a digest, because thousands of
+/// rows can share one.
 fn match_moves(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "DROP TABLE IF EXISTS temp.cmp_moving;
+         DROP TABLE IF EXISTS temp.cmp_placed;
+         CREATE TEMP TABLE cmp_placed AS
+         SELECT DISTINCT digest, presence FROM temp.cmp_rows
+         WHERE category = 'only_in' AND digest IS NOT NULL;
+         CREATE INDEX temp.cmp_placed_key ON cmp_placed (digest, presence);
+
          CREATE TEMP TABLE cmp_moving AS
          SELECT r.id, r.sort_key, r.digest FROM temp.cmp_rows r
          WHERE r.category = 'only_in' AND r.digest IS NOT NULL
            AND EXISTS (
-               SELECT 1 FROM temp.cmp_rows o
-               WHERE o.digest = r.digest AND o.category = 'only_in' AND o.id != r.id
-                 AND (o.presence & r.presence) = 0
+               SELECT 1 FROM temp.cmp_placed o
+               WHERE o.digest = r.digest AND (o.presence & r.presence) = 0
            );
          CREATE INDEX temp.cmp_moving_key ON cmp_moving (sort_key);
 
@@ -284,7 +303,8 @@ fn match_moves(conn: &Connection) -> rusqlite::Result<()> {
          WHERE kind = 'file' AND norm IN (SELECT sort_key FROM temp.cmp_moving);
 
          DELETE FROM temp.cmp_rows WHERE id IN (SELECT id FROM temp.cmp_moving);
-         DROP TABLE temp.cmp_moving;",
+         DROP TABLE temp.cmp_moving;
+         DROP TABLE temp.cmp_placed;",
     )
 }
 
@@ -656,7 +676,7 @@ pub(super) fn duplicates(
     side: usize,
     page: &Page,
 ) -> Result<PageOf<DuplicateSet>, CompareError> {
-    conn.execute_batch(LOOKUP_INDEXES)?;
+    conn.execute_batch(DIGEST_INDEX)?;
     let info = sides
         .get(side)
         .ok_or_else(|| CatalogError::Corrupt(format!("side {side} out of range")))?;
@@ -782,7 +802,7 @@ pub(super) fn duplicate_totals(
     conn: &Connection,
     sides: usize,
 ) -> Result<Vec<DuplicateTotals>, CompareError> {
-    conn.execute_batch(LOOKUP_INDEXES)?;
+    conn.execute_batch(DIGEST_INDEX)?;
     let mut totals = vec![DuplicateTotals::default(); sides];
     let mut stmt = conn.prepare_cached(
         "SELECT side, count(*), sum(n), sum((n - 1) * size) FROM (

@@ -895,6 +895,8 @@ fn unhashed_or_different_files_are_never_matched_as_moves() {
 
 mod resolve {
     use std::ops::ControlFlow;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use symbolon_core::compare::ResolveEvent;
     use symbolon_core::pathkey::RelPath;
@@ -1180,6 +1182,35 @@ mod resolve {
             .unwrap();
         assert!(summary.cancelled);
         assert_eq!(classes(&cmp)["f"].0, Category::Unverified);
+    }
+
+    #[test]
+    fn looking_up_what_to_hash_can_be_stopped() {
+        let fx = Fixture::new();
+        let names: Vec<String> = (0..2_000).map(|i| format!("f{i}")).collect();
+        let files: Vec<(&str, String)> = names.iter().map(|n| (&**n, "same".into())).collect();
+        lazy(&fx, "a", &files);
+        lazy(&fx, "b", &files);
+        let mut cmp = fx.compare(&["a", "b"], CompareOptions::default());
+        let asked = Arc::new(AtomicU32::new(0));
+        let count = Arc::clone(&asked);
+        // The first question comes before the lookup, the third in the middle of it.
+        cmp.stop_when(move || count.fetch_add(1, Ordering::Relaxed) >= 2);
+        let mut events = 0;
+        let summary = cmp
+            .resolve(&ScanOptions::default(), |_| {
+                events += 1;
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+        assert_eq!((summary.cancelled, summary.rounds, events), (true, 0, 0));
+        assert_eq!(asked.load(Ordering::Relaxed), 3);
+        assert_eq!(classes(&cmp)["f0"].0, Category::Unverified);
+
+        cmp.stop_when(|| false);
+        let summary = resolve(&mut cmp);
+        assert_eq!((summary.cancelled, summary.hashed_files), (false, 4_000));
+        assert_eq!(classes(&cmp)["f0"].0, Category::Identical);
     }
 
     #[test]
