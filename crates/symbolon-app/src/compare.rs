@@ -500,6 +500,10 @@ impl OpenComparison {
         lock(&self.sink).send(update);
     }
 
+    fn stopped(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed) || self.closed.load(Ordering::Relaxed)
+    }
+
     /// Re-reads the catalog into the reading comparison and reports the new totals.
     fn refresh(&self) -> Result<(), CompareError> {
         if self.closed.load(Ordering::Relaxed) {
@@ -517,7 +521,7 @@ impl OpenComparison {
     }
 
     /// Hashes what decides unverified rows, refreshing after every round.
-    fn verify(&self) -> VerifyUpdate {
+    fn verify(self: &Arc<Self>) -> VerifyUpdate {
         let mut resolver = match Comparison::new(&self.catalog, &self.sides, self.options.clone()) {
             Ok(resolver) => resolver,
             Err(error) => {
@@ -526,12 +530,14 @@ impl OpenComparison {
                 };
             }
         };
+        let open = Arc::clone(self);
+        resolver.stop_when(move || open.stopped());
         let mut round = 0;
         let mut totals = (0, 0);
         let mut last_progress: Option<Instant> = None;
         let mut failed = None;
         let result = resolver.resolve(&ScanOptions::default(), |event| {
-            if self.cancel.load(Ordering::Relaxed) || self.closed.load(Ordering::Relaxed) {
+            if self.stopped() {
                 return ControlFlow::Break(());
             }
             match event {

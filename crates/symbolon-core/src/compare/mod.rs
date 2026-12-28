@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rusqlite::Connection;
@@ -553,6 +554,17 @@ pub struct Comparison {
     conn: Connection,
     sides: Vec<SideInfo>,
     options: CompareOptions,
+    stop: Option<StopCheck>,
+}
+
+/// The check given to [`Comparison::stop_when`].
+#[derive(Clone)]
+struct StopCheck(Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl fmt::Debug for StopCheck {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StopCheck")
+    }
 }
 
 impl Comparison {
@@ -594,6 +606,7 @@ impl Comparison {
             conn,
             sides: infos,
             options,
+            stop: None,
         };
         sql::create_tables(&comparison.conn)?;
         comparison.refresh()?;
@@ -608,6 +621,13 @@ impl Comparison {
     /// The options in use.
     pub fn options(&self) -> &CompareOptions {
         &self.options
+    }
+
+    /// Lets [`Comparison::resolve`] stop while it looks up what to hash, when its event callback
+    /// is not called: `stop` is asked often and must be quick. Once it returns `true`, `resolve`
+    /// ends as cancelled.
+    pub fn stop_when(&mut self, stop: impl Fn() -> bool + Send + Sync + 'static) {
+        self.stop = Some(StopCheck(Arc::new(stop)));
     }
 
     /// Re-reads the catalog and reclassifies, for example after hashing.

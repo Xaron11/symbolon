@@ -14,9 +14,9 @@ use proptest::prelude::*;
 use rusqlite::{Connection, params};
 use symbolon_core::catalog::{Catalog, NewLocation};
 use symbolon_core::compare::{
-    Category, CompareOptions, Comparison, Row, RowFilter, RowOrder, Side,
+    Category, Cell, CompareOptions, Comparison, Row, RowFilter, RowOrder, Side,
 };
-use symbolon_core::hash::{HashAlgo, hash_bytes};
+use symbolon_core::hash::{HashAlgo, PARTIAL_BLOCK, hash_bytes};
 use symbolon_core::pathkey::{KeyOptions, PathKey, RelPath};
 use symbolon_core::query::Page;
 use symbolon_core::source::EntryKind;
@@ -356,8 +356,124 @@ fn key_options() -> impl Strategy<Value = KeyOptions> {
     })
 }
 
+/// A file whose content is settled by `(size, head, tail)`, and which digests the catalog has.
+#[derive(Debug, Clone, Copy)]
+struct Hashable {
+    size: u64,
+    head: u8,
+    tail: u8,
+    partial: bool,
+    full: bool,
+}
+
+/// Files of at most this size are hashed whole at once.
+const SMALL: u64 = 2 * PARTIAL_BLOCK;
+
+fn hashable() -> impl Strategy<Value = Hashable> {
+    (
+        proptest::sample::select(&[1, SMALL, SMALL + 1][..]),
+        0..2_u8,
+        0..2_u8,
+        any::<bool>(),
+        proptest::bool::weighted(0.3),
+    )
+        .prop_map(|(size, head, tail, partial, full)| Hashable {
+            size,
+            head,
+            tail,
+            partial,
+            full,
+        })
+}
+
+fn hashable_world(locations: &[BTreeMap<&str, Hashable>]) -> World {
+    let world = world(&vec![Location::new(); locations.len()], false);
+    let conn = Connection::open(world.catalog.path()).unwrap();
+    for (index, files) in locations.iter().enumerate() {
+        for (path, file) in files {
+            let rel = RelPath::from_path(path.as_ref()).unwrap();
+            let key = rel.key();
+            let content = [file.size.to_le_bytes().as_slice(), &[file.head]].concat();
+            let partial = hash_bytes(HashAlgo::Blake3, &content);
+            let full = hash_bytes(HashAlgo::Blake3, &[&content[..], &[file.tail]].concat());
+            conn.execute(
+                "INSERT INTO entries (location_id, rel_path_raw, path_key, parent_key, kind, size, mtime_ns, hash_partial, hash_full, seen_scan_id)
+                 SELECT id, ?2, ?3, ?4, 'file', ?5, 1000, ?6, ?7, 1 FROM locations WHERE label = ?1",
+                params![
+                    format!("s{index}"),
+                    rel.as_bytes(),
+                    key.as_str(),
+                    key.parent(),
+                    file.size,
+                    file.partial.then(|| partial.as_bytes()),
+                    file.full.then(|| full.as_bytes())
+                ],
+            )
+            .unwrap();
+        }
+    }
+    world
+}
+
+/// Partial and full digests needed per side, by the rules of ADR-0010 applied file by file.
+fn needs_model(rows: &[Row], duplicates: bool) -> BTreeMap<String, (u64, u64)> {
+    let may_match = |a: &Cell, b: &Cell| {
+        a.size == b.size && (a.partial.is_none() || b.partial.is_none() || a.partial == b.partial)
+    };
+    let mut needs = BTreeMap::new();
+    for row in rows {
+        for cell in row.cells.iter().filter(|cell| cell.digest.is_none()) {
+            let moves = row.category == Category::OnlyIn
+                && rows.iter().any(|other| {
+                    other.category == Category::OnlyIn
+                        && other.presence.bits() & row.presence.bits() == 0
+                        && other.cells.iter().any(|c| may_match(cell, c))
+                });
+            let repeats = duplicates
+                && rows
+                    .iter()
+                    .flat_map(|other| &other.cells)
+                    .any(|c| c.side == cell.side && c.path != cell.path && may_match(cell, c));
+            if row.category == Category::Unverified || moves || repeats {
+                let (partial, full) = needs.entry(format!("s{}", cell.side)).or_insert((0, 0));
+                if cell.size <= SMALL || cell.partial.is_some() {
+                    *full += 1;
+                } else {
+                    *partial += 1;
+                }
+            }
+        }
+    }
+    needs
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(200))]
+
+    #[test]
+    fn hash_needs_match_the_rules_file_by_file(
+        locations in proptest::collection::vec(
+            proptest::collection::btree_map(proptest::sample::select(&PATHS[..]), hashable(), 0..6),
+            2..=4,
+        ),
+        duplicates in any::<bool>(),
+    ) {
+        let world = hashable_world(&locations);
+        let sides: Vec<Side> = (0..world.sides).map(|i| Side::location(format!("s{i}"))).collect();
+        let options = CompareOptions::default().duplicates(duplicates);
+        let cmp = Comparison::new(&world.catalog, &sides, options).unwrap();
+        let rows = cmp
+            .rows(&RowFilter::default(), RowOrder::default(), &Page::first(1000))
+            .unwrap()
+            .items;
+        let needs: BTreeMap<String, (u64, u64)> = cmp
+            .hash_needs()
+            .unwrap()
+            .into_iter()
+            .map(|need| (need.label, (need.partial_files, need.full_files)))
+            .collect();
+        prop_assert_eq!(needs, needs_model(&rows, duplicates));
+    }
 
     #[test]
     fn engine_matches_the_reference_model(locations in locations(), keys in key_options()) {

@@ -106,6 +106,7 @@ pub(super) fn resolve(
 ) -> anyhow::Result<ResolveSummary> {
     let mut progress = Progress::new(quiet);
     let mut total = (0, 0);
+    cmp.stop_when(interrupt::requested);
     let summary = cmp.resolve(&ScanOptions::default(), |event| {
         match event {
             ResolveEvent::Hashing {

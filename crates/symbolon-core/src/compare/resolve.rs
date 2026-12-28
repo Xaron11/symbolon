@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::ops::ControlFlow;
 use std::time::Instant;
 
-use rusqlite::{named_params, params};
+use rusqlite::{ErrorCode, named_params, params};
 
-use super::{CompareError, Comparison};
+use super::{CompareError, Comparison, StopCheck};
 use crate::catalog::{CatalogError, Whereabouts};
 use crate::hash::{HashAlgo, PARTIAL_BLOCK};
 use crate::pathkey::RelPath;
@@ -18,6 +18,8 @@ use crate::source::SourceWarning;
 /// one more for files whose partners only got digests in the second round.
 const MAX_ROUNDS: u32 = 3;
 const BATCH: usize = 512;
+/// SQLite virtual machine steps between two stop checks, well under a millisecond of work.
+const STOP_CHECK_STEPS: i32 = 10_000;
 
 /// Hashing one location needs before the comparison can decide more rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,8 +126,9 @@ impl Comparison {
     /// catalog and reclassifying after each round.
     ///
     /// `on_event` sees progress and may return [`ControlFlow::Break`] to stop early; work done
-    /// so far is kept. Locations that cannot be read are skipped and their rows stay
-    /// unverified.
+    /// so far is kept. It is not called while the files to hash are looked up, which
+    /// [`Comparison::stop_when`] can stop. Locations that cannot be read are skipped and their
+    /// rows stay unverified.
     ///
     /// # Errors
     ///
@@ -140,8 +143,14 @@ impl Comparison {
         let mut summary = ResolveSummary::default();
         let mut failed = HashSet::new();
         for round in 1..=MAX_ROUNDS {
-            let plan = self.plan(&failed)?;
-            if plan.jobs.is_empty() || control.is_cancelled() {
+            if control.is_cancelled() {
+                break;
+            }
+            let Some(plan) = self.plan_unless_stopped(&failed)? else {
+                control.cancel();
+                break;
+            };
+            if plan.jobs.is_empty() {
                 break;
             }
             summary.rounds = round;
@@ -296,9 +305,32 @@ impl Comparison {
             .map_or_else(String::new, |side| side.side.label.clone())
     }
 
+    /// [`Comparison::plan`], or `None` if [`Comparison::stop_when`] asked to stop. Only reading
+    /// is interrupted, never [`Comparison::refresh`], so the results stay complete.
+    fn plan_unless_stopped(&mut self, failed: &HashSet<i64>) -> Result<Option<Plan>, CompareError> {
+        let Some(StopCheck(stop)) = self.stop.clone() else {
+            return self.plan(failed).map(Some);
+        };
+        if stop() {
+            return Ok(None);
+        }
+        self.conn
+            .progress_handler(STOP_CHECK_STEPS, Some(move || stop()))?;
+        let plan = self.plan(failed);
+        self.conn.progress_handler(0, None::<fn() -> bool>)?;
+        match plan {
+            Err(CompareError::Sqlite(error))
+                if error.sqlite_error_code() == Some(ErrorCode::OperationInterrupted) =>
+            {
+                Ok(None)
+            }
+            plan => plan.map(Some),
+        }
+    }
+
     /// The entries whose digests would decide more rows, excluding `failed` ones.
     fn plan(&self, failed: &HashSet<i64>) -> Result<Plan, CompareError> {
-        self.conn.execute_batch(super::sql::LOOKUP_INDEXES)?;
+        self.conn.execute_batch(super::sql::MOVE_PARTNERS)?;
         let mut stmt = self.conn.prepare_cached(
             "WITH candidates AS (
                  SELECT f.side, f.entry_id, f.raw, f.size, f.mtime_ns, f.partial
@@ -308,22 +340,32 @@ impl Comparison {
                  SELECT f.side, f.entry_id, f.raw, f.size, f.mtime_ns, f.partial
                  FROM temp.cmp_files f JOIN temp.cmp_rows r ON r.sort_key = f.norm AND f.row_id IS NULL
                  WHERE r.category = 'only_in' AND f.kind = 'file' AND f.full IS NULL
-                   AND EXISTS (
-                       SELECT 1 FROM temp.cmp_files g
-                       JOIN temp.cmp_rows o ON o.sort_key = g.norm AND g.row_id IS NULL
-                       WHERE g.kind = 'file' AND g.size = f.size AND o.category = 'only_in'
-                         AND (o.presence & r.presence) = 0
-                         AND (f.partial IS NULL OR g.partial IS NULL OR g.partial = f.partial)
-                   )
+                   AND CASE WHEN f.partial IS NULL THEN EXISTS (
+                           SELECT 1 FROM temp.cmp_partner_sizes p
+                           WHERE p.size = f.size AND (p.presence & r.presence) = 0)
+                       ELSE EXISTS (
+                           SELECT 1 FROM temp.cmp_partners p
+                           WHERE p.size = f.size AND p.partial = f.partial
+                             AND (p.presence & r.presence) = 0)
+                         OR EXISTS (
+                           SELECT 1 FROM temp.cmp_partners p
+                           WHERE p.size = f.size AND p.partial IS NULL
+                             AND (p.presence & r.presence) = 0)
+                       END
                  UNION
                  SELECT f.side, f.entry_id, f.raw, f.size, f.mtime_ns, f.partial
                  FROM temp.cmp_files f
                  WHERE :duplicates AND f.kind = 'file' AND f.full IS NULL AND f.size > 0
-                   AND EXISTS (
-                       SELECT 1 FROM temp.cmp_files g
-                       WHERE g.kind = 'file' AND g.side = f.side AND g.size = f.size AND g.id != f.id
-                         AND (f.partial IS NULL OR g.partial IS NULL OR g.partial = f.partial)
-                   )
+                   AND CASE WHEN f.partial IS NULL THEN (f.side, f.size) IN (
+                           SELECT side, size FROM temp.cmp_files WHERE kind = 'file'
+                           GROUP BY side, size HAVING count(*) > 1)
+                       ELSE (f.side, f.size, f.partial) IN (
+                           SELECT side, size, partial FROM temp.cmp_files WHERE kind = 'file'
+                           GROUP BY side, size, partial HAVING count(*) > 1)
+                         OR (f.side, f.size) IN (
+                           SELECT side, size FROM temp.cmp_files
+                           WHERE kind = 'file' AND partial IS NULL)
+                       END
              )
              SELECT side, entry_id, raw, size, mtime_ns,
                     size <= :small OR partial IS NOT NULL AS full
