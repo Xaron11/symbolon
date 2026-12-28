@@ -1,3 +1,4 @@
+import { formatBytes } from '../format';
 import type {
 	ActionStatus,
 	ActionView,
@@ -7,7 +8,8 @@ import type {
 	NoteView,
 	PlanHeaderView,
 	PlanStatus,
-	Role
+	Role,
+	RunMode
 } from '../api/index.ts';
 
 /** How a kind of change is shown. */
@@ -121,6 +123,41 @@ export function actionStatusText(action: ActionView): string {
 export function cleanFolder(text: string): string | null {
 	const folder = text.trim().replace(/^\/+|\/+$/g, '');
 	return folder === '' ? null : folder;
+}
+
+/** How many bytes the ticked changes of `groups` copy. */
+export function copiedBytes(groups: readonly GroupView[]): number {
+	return groups
+		.filter((g) => g.kind === 'New' || g.kind === 'Changed')
+		.reduce((sum, g) => sum + g.tickedBytes, 0);
+}
+
+/** What applying or undoing does with the ticked changes of `group`: "move 12 files". */
+export function runLine(group: GroupView, mode: RunMode): string {
+	const n = group.ticked;
+	const things = (one: string, many: string) =>
+		`${new Intl.NumberFormat('en-US').format(n)} ${n === 1 ? one : many}`;
+	const files = things('file', 'files');
+	const apply = mode === 'Apply';
+	switch (group.kind) {
+		case 'NewFolder': {
+			const folders = things('folder', 'folders');
+			if (apply) return `create ${folders}`;
+			return `remove ${folders} if ${n === 1 ? 'it is' : 'they are'} empty`;
+		}
+		case 'New':
+			return apply
+				? `copy ${files} (${formatBytes(group.tickedBytes)})`
+				: `move ${things('copied file', 'copied files')} to quarantine`;
+		case 'Changed':
+			return apply ? `replace ${files}` : `put back ${things('old version', 'old versions')}`;
+		case 'Moved':
+			return apply ? `move ${files}` : `move ${files} back`;
+		case 'Extra':
+			return apply ? `move ${files} to quarantine` : `put back ${files} from quarantine`;
+		case 'Problem':
+			return `leave ${files} alone`;
+	}
 }
 
 /** How much of a group its checkbox stands for is ticked; `none` when it stands for nothing. */

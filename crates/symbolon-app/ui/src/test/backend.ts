@@ -8,6 +8,7 @@ import {
 	type MemorySeed
 } from '#lib/api/index.ts';
 import { createOpenComparison, type OpenComparison } from '#lib/compare/open.svelte.ts';
+import { createPlanRuns, type PlanRuns } from '#lib/plans/runs.svelte.ts';
 import { createScanState, type ScanState } from '#lib/scans/scans.svelte.ts';
 import WithBackend from './WithBackend.svelte';
 
@@ -37,20 +38,21 @@ export function renderWithBackend<P extends Record<string, unknown>>(
 	const open = createOpenComparison(backend);
 	prepare?.(backend, open);
 	const scans = createScanState(backend);
+	const runs = createPlanRuns(backend);
 	const result = render(WithBackend<P>, {
-		props: { backend, scans, open, component, viewProps: props }
+		props: { backend, scans, runs, open, component, viewProps: props }
 	});
-	return { ...result, backend, scans, open };
+	return { ...result, backend, scans, runs, open };
 }
 
 /** Renders `component` again over the same backend and app state, as after navigating back. */
 export function renderAgain<P extends Record<string, unknown>>(
 	component: Component<P>,
 	props: P,
-	context: { backend: MemoryBackend; scans: ScanState; open: OpenComparison }
+	context: { backend: MemoryBackend; scans: ScanState; runs: PlanRuns; open: OpenComparison }
 ) {
-	const { backend, scans, open } = context;
+	const { backend, scans, runs, open } = context;
 	return render(WithBackend<P>, {
-		props: { backend, scans, open, component, viewProps: props }
+		props: { backend, scans, runs, open, component, viewProps: props }
 	});
 }

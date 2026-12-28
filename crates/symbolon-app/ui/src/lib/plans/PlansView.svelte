@@ -1,7 +1,13 @@
 <!-- Spec: docs/design/screens/plans.md -->
 <script lang="ts">
 	import { ListChecks } from '@lucide/svelte';
-	import { backend, planHeaders, toApiError, type PlanHeaderView } from '../api/index.ts';
+	import {
+		backend,
+		createChangeHub,
+		planHeaders,
+		toApiError,
+		type PlanHeaderView
+	} from '../api/index.ts';
 	import Alert from '../components/Alert/Alert.svelte';
 	import DataTable, { type Column } from '../components/DataTable/DataTable.svelte';
 	import EmptyState from '../components/EmptyState/EmptyState.svelte';
@@ -9,6 +15,7 @@
 	import { formatAgo } from '../format';
 	import { explain } from '../locations/status';
 	import { planStatus, planTitle } from './kinds';
+	import { planRuns } from './runs.svelte';
 
 	interface Props {
 		/** Opens a route. */
@@ -17,11 +24,30 @@
 
 	let { navigate }: Props = $props();
 	const api = backend();
+	const runs = planRuns();
+	const changes = createChangeHub();
+	let unfinished = $state.raw<readonly number[]>([]);
+	const stopped = $derived(unfinished.filter((id) => !runs.isRunning(id)));
 	let total = $state<number | undefined>(undefined);
 	let loadError = $state<string | undefined>(undefined);
 	api.plans.count().then(
 		(n) => (total = n),
 		(e: unknown) => (loadError = explain(toApiError(e)))
+	);
+
+	// The list says which plans are not finished too, so a failure here is not worth an alert.
+	function lookForUnfinished() {
+		api.plans.unfinished().then(
+			(ids) => (unfinished = ids),
+			() => undefined
+		);
+	}
+	lookForUnfinished();
+	$effect(() =>
+		runs.onFinished(() => {
+			lookForUnfinished();
+			changes.notify();
+		})
 	);
 
 	const columns: Column<PlanHeaderView>[] = [
@@ -60,8 +86,13 @@
 		{#snippet actions()}<a href="/compare">Go to Compare</a>{/snippet}
 	</EmptyState>
 {:else}
+	{#each stopped as id (id)}
+		<Alert tone="warning" title="Plan {id} is not finished.">
+			<a href="/plans/{id}">Continue or undo it</a>
+		</Alert>
+	{/each}
 	<DataTable
-		source={planHeaders(api)}
+		source={planHeaders(api, changes)}
 		{columns}
 		label="Plans"
 		fit

@@ -9,7 +9,7 @@
 		PlanSideView
 	} from '../api/index.ts';
 	import { formatBytes } from '../format';
-	import { groupTick, KINDS, notHereText } from './kinds';
+	import { copiedBytes, groupTick, KINDS, notHereText } from './kinds';
 
 	interface Props {
 		side: PlanSideView;
@@ -27,11 +27,7 @@
 	let { side, groups, now, readonly, ontick, onshow }: Props = $props();
 	const id = $props.id();
 	const count = new Intl.NumberFormat('en-US');
-	const copied = $derived(
-		groups
-			.filter((g) => g.kind === 'New' || g.kind === 'Changed')
-			.reduce((sum, g) => sum + g.tickedBytes, 0)
-	);
+	const copied = $derived(copiedBytes(groups));
 	const free = $derived.by(() => {
 		if (!now || now.state.type === 'NotHere' || now.state.type === 'Removed') return '';
 		return now.freeBytes === null

@@ -14,6 +14,7 @@
 	import { createDispatcher } from '../keyboard/dispatcher';
 	import { provideGlobalActions } from '../keyboard/global';
 	import { KEYMAP, type Action } from '../keyboard/keymap';
+	import type { PlanRuns } from '../plans/runs.svelte';
 	import ScanStatus from '../scans/ScanStatus.svelte';
 	import type { ScanState } from '../scans/scans.svelte';
 	import { browserStorage } from '../storage';
@@ -26,10 +27,12 @@
 		navigate: (href: string) => void;
 		/** Running scans, for the status bar; none when left out. */
 		scans?: ScanState;
+		/** Running plans, for the status bar; none when left out. */
+		plans?: PlanRuns;
 		children: Snippet;
 	}
 
-	let { pathname, navigate, scans, children }: Props = $props();
+	let { pathname, navigate, scans, plans, children }: Props = $props();
 	const sidebarState = createSidebar(browserStorage());
 	let paletteOpen = $state(false);
 	let helpOpen = $state(false);
@@ -117,7 +120,9 @@
 		<Toolbar title={section?.label ?? 'Symbolon'} onpalette={() => (paletteOpen = true)} />
 	{/snippet}
 	{#snippet status()}
-		<StatusBar><ScanStatus running={scans?.running ?? []} /></StatusBar>
+		<StatusBar>
+			<ScanStatus running={scans?.running ?? []} plans={plans?.running ?? []} />
+		</StatusBar>
 	{/snippet}
 	{@render children()}
 </AppShell>

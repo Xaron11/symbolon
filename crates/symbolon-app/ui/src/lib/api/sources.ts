@@ -131,10 +131,11 @@ export function planActions(
 }
 
 /** Every plan, newest first, for a table. */
-export function planHeaders(backend: Backend): DataSource<PlanHeaderView> {
+export function planHeaders(backend: Backend, changes?: ChangeHub): DataSource<PlanHeaderView> {
 	return {
 		count: () => backend.plans.count(),
-		rows: (offset, limit) => backend.plans.list(offset, limit)
+		rows: (offset, limit) => backend.plans.list(offset, limit),
+		...(changes && { subscribe: (onChange: () => void) => changes.subscribe(onChange) })
 	};
 }
 
