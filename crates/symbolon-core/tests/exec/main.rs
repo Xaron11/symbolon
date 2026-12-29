@@ -62,13 +62,20 @@ impl Fixture {
     }
 
     fn location(&self, label: &str, files: &[(&str, &str)]) {
+        self.location_ignoring(label, &[], files);
+    }
+
+    /// A location that leaves out what `patterns` match, scanned with these files.
+    fn location_ignoring(&self, label: &str, patterns: &[&str], files: &[(&str, &str)]) {
         fs::create_dir_all(self.root(label)).unwrap();
         for (path, contents) in files {
             self.write(label, path, contents, 1_000);
         }
         self.catalog
             .add_location(
-                NewLocation::local(label, self.root(label)).hash_policy(HashPolicy::Eager),
+                NewLocation::local(label, self.root(label))
+                    .hash_policy(HashPolicy::Eager)
+                    .ignore_patterns(patterns.iter().copied()),
             )
             .unwrap();
         self.scan(label);

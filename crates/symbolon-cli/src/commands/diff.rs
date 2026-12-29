@@ -30,10 +30,12 @@ pub(super) fn run(global: &Global, args: &DiffArgs) -> anyhow::Result<Exit> {
         .iter()
         .map(|spec| spec.parse::<Side>())
         .collect::<Result<Vec<_>, _>>()?;
-    let mut options = CompareOptions::default().keys(KeyOptions {
-        nfc: args.nfc,
-        case_insensitive: args.case_insensitive,
-    });
+    let mut options = CompareOptions::default()
+        .keys(KeyOptions {
+            nfc: args.nfc,
+            case_insensitive: args.case_insensitive,
+        })
+        .ignore(&args.ignore);
     if let Some(tolerance) = args.fast {
         options = options.assume_equal_within(tolerance);
     }

@@ -38,7 +38,7 @@ laptop  /home/me/Documents  lazy    blake3  0      0 B   0       never      fs:9
 $ symbolon location add backup /mnt/usb/Documents --policy eager
 ```
 
-The **hash policy** decides when file contents are read. `eager` hashes every file during a scan; `lazy` (the default) only records names, sizes and times, and hashes later, only the files a comparison cannot decide otherwise. Lazy is much faster for large locations; eager makes later comparisons instant. `--algo` picks the hash (`blake3` by default); only locations with the same algorithm can be compared. `--ignore <pattern>` skips paths in `.gitignore` syntax.
+The **hash policy** decides when file contents are read. `eager` hashes every file during a scan; `lazy` (the default) only records names, sizes and times, and hashes later, only the files a comparison cannot decide otherwise. Lazy is much faster for large locations; eager makes later comparisons instant. `--algo` picks the hash (`blake3` by default); only locations with the same algorithm can be compared. `--ignore <pattern>` never records paths that match a pattern in `.gitignore` syntax; to leave files out of one comparison only, use the [option of `diff`](#compare).
 
 On Linux, Symbolon also records which **device** a location is on: the filesystem's UUID and the path inside it (`DEVICE`). This lets it recognize a pendrive mounted somewhere else next time, and keeps it from scanning an empty mount point or another device as the location ([ADR-0016](adr/0016-device-fingerprints.md)). Filesystems without a UUID, such as tmpfs and network shares, have no device ID; for those the root path is trusted as before.
 
@@ -108,6 +108,7 @@ Useful options:
 - `laptop:Photos` compares a folder of a location; any number of locations can be compared at once.
 - `--only different,only-in`, `--kind file,dir,symlink`, `--ext jpg`, `--min-size`, `--max-size` and `--under <folder>` narrow the list; the summary always covers everything. `--summary` prints only the totals. Size and extension filters match files only.
 - `--case-insensitive` and `--nfc` match paths regardless of letter case or Unicode spelling, for example between Linux and Windows or macOS disks.
+- `--ignore <pattern>` leaves out what a pattern in `.gitignore` syntax matches, such as `node_modules/` or `*.tmp`, on every side; it can be repeated. Patterns are matched from the compared folders, and `--case-insensitive` and `--nfc` apply to them too. `!pattern` brings back what an earlier pattern left out, but nothing inside a folder that is left out. Nothing changes in the catalog, unlike with the patterns of `location add`, which keep files from being recorded at all.
 - `--fast 2s` treats files of equal size whose times differ by at most 2 seconds as equal without reading them, marked `(assumed)`: fast, but not proof.
 
 ### Update a backup
@@ -168,6 +169,9 @@ Options of `plan create`:
 - Several backups can be given: `plan create laptop usb nas:Documents`. Each is brought in line with the first location. All that still have changes left must be connected when the plan is applied.
 - `--permissions` copies file permissions as well. Where a backup cannot store them, such as a FAT pendrive or on Windows, files are copied without them and counted. Without the option, copies get the usual permissions for new files, so other users of the computer may be able to read a copy of a private file.
 - `--case-insensitive` and `--nfc` match paths as in `diff`.
+- `--ignore <pattern>` leaves files out as in `diff`: they are neither copied nor listed for removal.
+
+What a location ignores by its own patterns is not planned either: a backup is not given files that it ignores, and its files are not listed for removal if the source ignores them.
 
 `plan list` shows every plan, and `plan discard 1` drops one that was not applied. Phones and imported locations cannot be backups. Folders that only the backup has are not removed, so `diff` may still list empty ones, for example after their files moved.
 
@@ -207,7 +211,7 @@ GROUP  SIDE    SIZE  PATH
 laptop: 1 group, 2 files, 13 B could be freed
 ```
 
-Groups are ordered by the space that keeping one copy would free. Lazy locations are hashed only where two files share a size. `--min-size` skips small files.
+Groups are ordered by the space that keeping one copy would free. Lazy locations are hashed only where two files share a size. `--min-size` skips small files, and `--ignore <pattern>` skips paths as in `diff`.
 
 ### Phones
 

@@ -7,9 +7,12 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehav
 
 use super::{ActionKind, Note, PlanError, PlanId, Plans, Role, stored_path};
 use crate::catalog::{CatalogError, LocationRoot, Whereabouts, now_ms};
-use crate::compare::{Category, Cell, Comparison, Row, RowFilter, RowOrder, SideInfo};
+use crate::compare::{
+    Category, Cell, CompareError, Comparison, Row, RowFilter, RowOrder, SideInfo,
+};
 use crate::hash::HashAlgo;
-use crate::pathkey::{KeyOptions, RelPath, raw_from_escaped};
+use crate::ignore_set::IgnoreSet;
+use crate::pathkey::{KeyOptions, PathKey, RelPath, raw_from_escaped};
 use crate::query::Page;
 use crate::source::EntryKind;
 use crate::source::reserved::is_reserved_path;
@@ -74,7 +77,9 @@ impl Plans {
     /// [`ActionKind::Problem`]s; hash first to avoid them ([`Comparison::hash_needs`]). A backup
     /// file that is newer than the source's, or that changed since Symbolon wrote it, is never
     /// ticked, and one the source's last scan could not read is a problem, not a removal. Empty
-    /// directories only a backup has, and Symbolon's own files, are left out.
+    /// directories only a backup has, and Symbolon's own files, are left out. So is what a
+    /// location's own ignore patterns keep out of the catalog: nothing is planned as removed for
+    /// missing in a source that ignores it, or as new in a backup that ignores it.
     ///
     /// # Errors
     ///
@@ -108,7 +113,7 @@ impl Plans {
         roles: &[Role],
         options: PlanOptions,
     ) -> Result<PlanId, PlanError> {
-        let sides = self.check_sides(cmp.sides(), roles)?;
+        let sides = self.check_sides(cmp.sides(), roles, cmp.options().keys)?;
         let planner = Planner {
             sides: &sides,
             keys: cmp.options().keys,
@@ -169,6 +174,7 @@ impl Plans {
         &self,
         infos: &[SideInfo],
         roles: &[Role],
+        keys: KeyOptions,
     ) -> Result<Vec<PlannedSide>, PlanError> {
         if roles.len() != infos.len() {
             return Err(PlanError::Roles(format!(
@@ -188,10 +194,23 @@ impl Plans {
             let subpath = raw_from_escaped(&info.side.subpath)
                 .ok_or_else(|| CatalogError::Corrupt(format!("subpath of {}", info.side)))?;
             let subpath = stored_path(info.path_encoding, subpath)?;
-            let dir = match role {
-                Role::CompareOnly => None,
-                Role::Source | Role::Backup => Some(self.check_location(info, role, &subpath)?),
+            let (dir, patterns) = match role {
+                Role::CompareOnly => (None, Vec::new()),
+                Role::Source | Role::Backup => {
+                    let (dir, patterns) = self.check_location(info, role, &subpath)?;
+                    (Some(dir), patterns)
+                }
             };
+            let mut ignored = Vec::new();
+            if !patterns.is_empty() {
+                let exact = KeyOptions::default();
+                ignored.push(IgnoreSet::new(&patterns, exact).map_err(CompareError::from)?);
+                // The comparison may match a backup file with a source path in another spelling.
+                // Both forms count, as a `!pattern` can make the relaxed one ignore less.
+                if role == Role::Source && keys != exact {
+                    ignored.push(IgnoreSet::new(&patterns, keys).map_err(CompareError::from)?);
+                }
+            }
             sides.push(PlannedSide {
                 role,
                 location_id: info.location_id,
@@ -199,6 +218,7 @@ impl Plans {
                 label: info.side.label.clone(),
                 subpath,
                 dir,
+                ignored,
             });
         }
         for (i, a) in sides.iter().enumerate() {
@@ -216,13 +236,14 @@ impl Plans {
         Ok(sides)
     }
 
-    /// The directory a source or backup stands for, once its catalog entries can be relied on.
+    /// The directory a source or backup stands for and its location's ignore patterns, once its
+    /// catalog entries can be relied on.
     fn check_location(
         &self,
         info: &SideInfo,
         role: Role,
         subpath: &RelPath,
-    ) -> Result<PathBuf, PlanError> {
+    ) -> Result<(PathBuf, Vec<String>), PlanError> {
         let label = info.side.label.clone();
         let location = self.catalog.location(&label)?;
         let dir = match &location.root {
@@ -258,7 +279,7 @@ impl Plans {
                 side: info.side.to_string(),
             });
         }
-        Ok(dir)
+        Ok((dir, location.ignore_patterns))
     }
 }
 
@@ -364,6 +385,15 @@ struct PlannedSide {
     subpath: RelPath,
     /// `None` for a side that is only compared.
     dir: Option<PathBuf>,
+    /// What the location's own ignore patterns keep out of the catalog: what any of these matches.
+    ignored: Vec<IgnoreSet>,
+}
+
+impl PlannedSide {
+    /// Whether the location never records `key`, a path relative to its root.
+    fn ignores(&self, key: &PathKey, is_dir: bool) -> bool {
+        self.ignored.iter().any(|set| set.matches(key, is_dir))
+    }
 }
 
 /// One action before it is stored.
@@ -512,6 +542,7 @@ impl Planner<'_> {
             && wanted != present
             && new.size > 0
             && !self.unread.covers(&old.key.normalized(self.keys))
+            && !self.source_ignores(old)
         {
             if let (Some(ticked), Some(target)) =
                 (listed(self.options.changed), self.target(index, new)?)
@@ -581,7 +612,10 @@ impl Planner<'_> {
         let Some(ticked) = listed(self.options.extra) else {
             return Ok(None);
         };
-        if cell.kind == EntryKind::Dir || is_reserved_path(cell.path.as_bytes()) {
+        if cell.kind == EntryKind::Dir
+            || is_reserved_path(cell.path.as_bytes())
+            || self.source_ignores(cell)
+        {
             return Ok(None);
         }
         let problem = |note| {
@@ -715,8 +749,25 @@ impl Planner<'_> {
         ))
     }
 
-    /// Where the source's `cell` belongs in the backup `index`; `None` for a path Symbolon
-    /// reserves.
+    /// Whether the source's location would not have recorded the backup's `cell`, so its absence
+    /// there says nothing.
+    fn source_ignores(&self, cell: &Cell) -> bool {
+        self.sides
+            .iter()
+            .filter(|side| side.role == Role::Source)
+            .any(|side| {
+                let folder = side.subpath.key();
+                let key = if side.subpath.is_root() {
+                    cell.key.clone()
+                } else {
+                    PathKey::from_stored(format!("{folder}/{}", cell.key))
+                };
+                side.ignores(&key, cell.kind == EntryKind::Dir)
+            })
+    }
+
+    /// Where the source's `cell` belongs in the backup `index`; `None` for a path that Symbolon
+    /// reserves or that the backup's location ignores.
     fn target(&self, index: usize, cell: &Cell) -> Result<Option<Target>, PlanError> {
         let outside = || CatalogError::Corrupt(format!("path outside its side: {}", cell.path));
         let from = self.sides.get(cell.side).ok_or_else(outside)?;
@@ -732,6 +783,9 @@ impl Planner<'_> {
             return Ok(None);
         }
         let path = stored_path(side.subpath.encoding(), raw)?;
+        if side.ignores(&path.key(), cell.kind == EntryKind::Dir) {
+            return Ok(None);
+        }
         Ok(Some(Target { path, ambiguous }))
     }
 

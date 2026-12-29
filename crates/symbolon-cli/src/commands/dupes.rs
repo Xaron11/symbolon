@@ -22,7 +22,10 @@ pub(super) fn run(global: &Global, args: &DupesArgs) -> anyhow::Result<Exit> {
         .iter()
         .map(|spec| spec.parse::<Side>())
         .collect::<Result<Vec<_>, _>>()?;
-    let mut cmp = Comparison::new(&catalog, &sides, CompareOptions::default().duplicates(true))?;
+    let options = CompareOptions::default()
+        .duplicates(true)
+        .ignore(&args.ignore);
+    let mut cmp = Comparison::new(&catalog, &sides, options)?;
     let mut interrupted = false;
     if !args.no_hash {
         interrupt::install()?;

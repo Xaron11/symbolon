@@ -146,6 +146,9 @@ pub(crate) struct PlanCreateArgs {
     /// Match paths regardless of Unicode normalization (NFC and NFD spellings)
     #[arg(long)]
     pub(crate) nfc: bool,
+    /// Leave out paths matching a pattern in .gitignore syntax, on every side; repeatable
+    #[arg(long = "ignore", value_name = "PATTERN")]
+    pub(crate) ignore: Vec<String>,
     /// Do not hash files; those that may differ are listed as problems
     #[arg(long)]
     pub(crate) no_hash: bool,
@@ -281,6 +284,9 @@ pub(crate) struct DiffArgs {
     /// without hashing (shown as assumed), for example 2s or 500ms
     #[arg(long, value_name = "TOLERANCE", value_parser = parse_duration)]
     pub(crate) fast: Option<Duration>,
+    /// Leave out paths matching a pattern in .gitignore syntax, on every side; repeatable
+    #[arg(long = "ignore", value_name = "PATTERN")]
+    pub(crate) ignore: Vec<String>,
     /// Do not hash files to decide unverified rows
     #[arg(long)]
     pub(crate) no_hash: bool,
@@ -321,6 +327,9 @@ pub(crate) struct DupesArgs {
     /// Ignore files smaller than this many bytes
     #[arg(long, value_name = "BYTES")]
     pub(crate) min_size: Option<u64>,
+    /// Leave out paths matching a pattern in .gitignore syntax, in every location; repeatable
+    #[arg(long = "ignore", value_name = "PATTERN")]
+    pub(crate) ignore: Vec<String>,
     /// Do not hash files; only already hashed files are compared
     #[arg(long)]
     pub(crate) no_hash: bool,

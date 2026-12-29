@@ -334,3 +334,50 @@ fn link_targets_are_escaped() {
     assert!(csv.stdout.contains(",symlink,"), "{}", csv.stdout);
     assert!(csv.stdout.contains("a%FFb"), "{}", csv.stdout);
 }
+
+#[test]
+fn ignored_paths_are_left_out() {
+    let env = env("lazy");
+    let some = json(
+        &env,
+        &[
+            "a",
+            "b",
+            "--ignore",
+            "x/",
+            "--ignore",
+            "y/",
+            "--ignore",
+            "/changed.txt",
+        ],
+    );
+    assert_eq!(
+        rows(&some),
+        [
+            ("renamed".to_owned(), "new.txt".to_owned()),
+            ("only_in".to_owned(), "only_a.txt".to_owned())
+        ]
+    );
+    let run = env.run(&[
+        "diff",
+        "a",
+        "b",
+        "--ignore",
+        "x/",
+        "--ignore",
+        "y/",
+        "--ignore",
+        "*.txt",
+        "--ignore",
+        "!same.txt",
+    ]);
+    assert_eq!(run.code, 0, "nothing else differs: {}", run.stdout);
+}
+
+#[test]
+fn an_invalid_pattern_is_named() {
+    let env = env("lazy");
+    let run = env.run(&["diff", "a", "b", "--ignore", "a{b"]);
+    assert_eq!(run.code, 3);
+    assert!(run.stderr.contains("a{b"), "{}", run.stderr);
+}

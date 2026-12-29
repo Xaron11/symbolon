@@ -73,10 +73,12 @@ fn create(
     for side in &sides {
         follow::follow_moves(catalog, &side.label, global.quiet)?;
     }
-    let options = CompareOptions::default().keys(KeyOptions {
-        nfc: args.nfc,
-        case_insensitive: args.case_insensitive,
-    });
+    let options = CompareOptions::default()
+        .keys(KeyOptions {
+            nfc: args.nfc,
+            case_insensitive: args.case_insensitive,
+        })
+        .ignore(&args.ignore);
     let mut cmp = Comparison::new(catalog, &sides, options)?;
     if !args.no_hash {
         interrupt::install()?;
