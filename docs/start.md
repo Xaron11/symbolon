@@ -215,6 +215,7 @@ symbolon dupes <label>
 symbolon export <label> -o file.symbolon
 symbolon import file.symbolon
 symbolon plan ...   # M7
+symbolon job ...    # M7: saved comparisons (ADR-0029)
 ```
 
 Requirements: stable exit codes, `--json` for scripting, progress on stderr, results on stdout, shell completions, man page generation.

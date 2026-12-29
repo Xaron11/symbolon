@@ -175,17 +175,9 @@ What a location ignores by its own patterns is not planned either: a backup is n
 
 `plan list` shows every plan, and `plan discard 1` drops one that was not applied. Phones and imported locations cannot be backups. Folders that only the backup has are not removed, so `diff` may still list empty ones, for example after their files moved.
 
-For scripts and schedules, `--yes` answers the questions. It never applies changes that are not ticked:
+If a plan stopped halfway and cannot be finished, for example because a drive is lost, `plan close 1` gives up on the rest. What was done stays, and `plan undo 1` can still take it back on the drives that are there.
 
-```sh
-set -e
-symbolon scan laptop backup --quiet
-created=$(symbolon plan create laptop backup --json)
-plan=$(printf '%s' "$created" | jq -r '.plans[0].id // empty')
-[ -z "$plan" ] || symbolon plan apply "$plan" --apply --yes
-```
-
-Keep `plan create` on its own line as above. In a pipe, the shell would ignore its failure. `plan apply` exits with 1 if it left files alone.
+To make the same plan again and again, or on a schedule, [save the comparison](#save-a-comparison).
 
 ### The quarantine
 
@@ -206,17 +198,95 @@ A comparison that you make again and again can be saved, with what each location
 
 ```console
 $ symbolon job add images --source disk1 --backup disk2 --backup disk3 --ignore '*.tmp'
-NAME    SOURCE  BACKUPS       ONLY COMPARED  LAST RUN
-images  disk1   disk2, disk3  -              never
+NAME    SOURCE  BACKUPS       ONLY COMPARED  LAST RUN  TO REVIEW
+images  disk1   disk2, disk3  -              never     -
 $ symbolon job add phone --compare phone --compare nas:Phone
 ```
 
-A saved comparison has either one `--source` with its `--backup`s, or only locations to `--compare`. Compared locations can be added to the first kind as well. No location has to be connected or scanned for this. Running a saved comparison is not possible yet. Several sources are not supported yet.
+A saved comparison has either one `--source` with its `--backup`s, or only locations to `--compare`. Compared locations can be added to the first kind as well. No location has to be connected or scanned for this. Several sources are not supported yet.
 
 - `--new`, `--changed` and `--extra` say how plans list files that a backup does not have, files with other content, and files that only a backup has: `ticked`, `unticked` or `omit`. New and changed files start out ticked, extra ones unticked.
 - `--permissions`, `--case-insensitive`, `--nfc`, `--fast` and `--ignore` work as in `plan create` and `diff`.
 
-`job list` shows all of them and `job show images` one with its settings. `job edit images --extra omit` changes only what is given. A side given there replaces all sides, `--ignore` replaces all patterns, `--no-ignore` removes them, and `--permissions=false` or `--fast off` turns a setting off. `job remove images` forgets the saved comparison but no files or applied plans. [ADR-0029](adr/0029-saved-comparisons.md) has the reasons.
+`job list` shows all of them and `job show images` one with its settings. `job edit images --extra omit` changes only what is given. A side given there replaces all sides, `--ignore` replaces all patterns, `--no-ignore` removes them, and `--permissions=false` or `--fast off` turns a setting off. `job remove images` forgets the saved comparison but no files or applied plans.
+
+### Run a saved comparison
+
+`job run` scans the locations, compares them and leaves a plan to review. It changes no files. The `plan` commands take the name instead of a number:
+
+```console
+$ symbolon job run images
+NAME    OUTCOME  PLAN  TICKED  TO COPY  PROBLEMS  SKIPPED
+images  planned  1     4       30 B     0         -
+review it with `symbolon plan show images`, then `symbolon plan apply images --apply`
+$ symbolon plan untick images --under raw
+$ symbolon plan apply images --apply
+```
+
+- **The next run replaces the plan that waits.** What you ticked or unticked is kept for files that did not change since.
+- **A backup that is not connected is skipped** and named, and the exit code is still 0. Without the source, or without any backup, nothing is compared: the exit code is 4, and the plan that waits stays. A location that is only compared is taken as it was last scanned, and the output says when that was.
+- **Nothing is asked.** Where `scan` would ask, for example because another drive is at a location's place, the location counts as not connected. Scan it by hand to answer.
+- **A plan that stopped halfway comes first.** Continue it with `plan apply images --apply`, take it back with `plan undo images`, or give up on the rest with `plan close images`. For `undo` and `close`, the name means the newest plan that was started, even if a newer one waits.
+
+A saved comparison without backups makes no plan, and `job run` prints the totals as `diff --summary` does.
+
+[ADR-0029](adr/0029-saved-comparisons.md) has the reasons.
+
+### Run on a schedule
+
+Symbolon has no background service; let the system start `job run`. `job list` then shows when it last ran, how it ended, which locations were not available and whether a plan waits. Look at it now and then: a scheduled run does not complain about a backup that is away. Use the full path of the program, which `command -v symbolon` prints.
+
+With **systemd**, put two files in `~/.config/systemd/user/`. `symbolon-images.service`:
+
+```ini
+[Unit]
+Description=Compare images with their backups
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/symbolon job run images --quiet
+# 4: a drive is not connected, or a plan that stopped halfway waits for you.
+SuccessExitStatus=4
+```
+
+and `symbolon-images.timer`:
+
+```ini
+[Unit]
+Description=Compare images with their backups every evening
+
+[Timer]
+OnCalendar=20:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Then run `systemctl --user daemon-reload` and `systemctl --user enable --now symbolon-images.timer`. `Persistent` makes up for a run that was missed while the computer was off.
+
+With **cron**, add a line with `crontab -e`. Only errors are mailed:
+
+```text
+0 20 * * * /usr/bin/symbolon job run images --quiet >/dev/null
+```
+
+With **Task Scheduler** on Windows:
+
+```bat
+schtasks /Create /TN "Symbolon images" /SC DAILY /ST 20:00 /TR "C:\Tools\symbolon.exe job run images --quiet"
+```
+
+These only make plans. To also apply what is ticked without looking at it, use a script. `--yes` answers the questions, and never applies changes that are not ticked:
+
+```sh
+set -e
+run=$(symbolon job run images --quiet --json)
+plan=$(printf '%s' "$run" | jq -r '.runs[0].plan // empty')
+[ -z "$plan" ] || symbolon plan apply "$plan" --apply --yes
+```
+
+Keep `job run` on its own line as above. In a pipe, the shell would ignore its failure. `plan apply` exits with 1 if it left files alone.
 
 ### Find duplicates
 
@@ -287,13 +357,13 @@ $ symbolon dupes laptop --json | jq '.totals[].redundant_bytes'
 
 ## Exit codes
 
-| Code | Meaning                                                                                                                                                                             |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0    | Success. For `diff`: everything compared is identical.                                                                                                                              |
-| 1    | `diff` found differences (anything not identical, including unverified files). `plan apply`, `plan undo` and `quarantine`: some files were left alone, or a backup was given up on. |
-| 2    | Invalid command line.                                                                                                                                                               |
-| 3    | Error: unknown label, unreadable catalog, mixed hash algorithms, I/O failure.                                                                                                       |
-| 4    | Needs a choice: an import conflict, a location already being scanned, a missing `--yes`, a device that is ambiguous, replaced or not connected.                                     |
-| 130  | Stopped with Ctrl-C after cleaning up.                                                                                                                                              |
+| Code | Meaning                                                                                                                                                                                                                                                 |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | Success. For `diff`: everything compared is identical.                                                                                                                                                                                                  |
+| 1    | `diff` found differences (anything not identical, including unverified files). `plan apply`, `plan undo` and `quarantine`: some files were left alone, or a backup was given up on.                                                                     |
+| 2    | Invalid command line.                                                                                                                                                                                                                                   |
+| 3    | Error: unknown label, unreadable catalog, mixed hash algorithms, I/O failure.                                                                                                                                                                           |
+| 4    | Needs a choice: an import conflict, a location already being scanned, a missing `--yes`, a device that is ambiguous, replaced or not connected; a saved comparison that is already running, has an unfinished plan, or lacks its source or all backups. |
+| 130  | Stopped with Ctrl-C after cleaning up.                                                                                                                                                                                                                  |
 
 So `symbolon diff laptop backup --quiet --summary >/dev/null && echo "backup is current"` works as a check in scripts.
