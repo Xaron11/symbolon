@@ -166,13 +166,17 @@ fn follow(
 ) -> anyhow::Result<()> {
     catalog.relocate(label, to)?;
     if !quiet {
-        eprintln!(
-            "{label}: its device is now at {} (was {}); following it",
-            shown(to),
-            shown(from)
-        );
+        followed(label, from, to);
     }
     Ok(())
+}
+
+pub(super) fn followed(label: &str, from: &Path, to: &Path) {
+    eprintln!(
+        "{label}: its device is now at {} (was {}); following it",
+        shown(to),
+        shown(from)
+    );
 }
 
 /// A path as `location list` shows roots: without Windows' `\\?\` prefix, control
