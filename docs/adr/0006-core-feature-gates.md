@@ -16,7 +16,7 @@ Cargo features:
 
 | Feature               | Default | Contents                                                                                               |
 | --------------------- | ------- | ------------------------------------------------------------------------------------------------------ |
-| `local`               | yes     | `LocalSource`, walker, local hash pipeline (`rayon`, `ignore`-style patterns).                         |
+| `local`               | yes     | `LocalSource`, walker, local hash pipeline (`rayon`).                                                  |
 | `android-adb`         | yes     | `transport::android`: `AndroidTransport`, `SystemAdb` (spawns `adb`), `AdbSource`.                     |
 | `identity`            | yes     | Per-OS volume/device fingerprinting (Linux `/dev/disk/by-uuid`, statfs; Windows volume serials in M8). |
 | `exec`                | yes     | Plan executor with journal and verification (M7, [ADR-0028](0028-safe-writes.md)).                     |

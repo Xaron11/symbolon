@@ -403,6 +403,13 @@ pub fn collisions<'a>(
         .collect()
 }
 
+/// `text` in the form that [`PathKey::normalized`] gives the text of a key.
+pub(crate) fn normalized_text(text: &str, options: KeyOptions) -> String {
+    let mut out = String::with_capacity(text.len());
+    push_normalized(&mut out, text, options);
+    out
+}
+
 fn push_normalized(out: &mut String, text: &str, options: KeyOptions) {
     let fold = |c: char| {
         if options.case_insensitive {
