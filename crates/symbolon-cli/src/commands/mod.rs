@@ -5,6 +5,7 @@ mod diff;
 mod dupes;
 mod follow;
 mod generate;
+mod job;
 mod location;
 mod plan;
 mod quarantine;
@@ -32,6 +33,7 @@ pub(crate) fn run(cli: &Cli) -> anyhow::Result<Exit> {
         Command::Location(command) => location::run(&cli.global, command),
         Command::Scan(args) => scan::run(&cli.global, args),
         Command::Diff(args) => diff::run(&cli.global, args),
+        Command::Job(command) => job::run(&cli.global, command),
         Command::Plan(command) => plan::run(&cli.global, command),
         Command::Quarantine(command) => quarantine::run(&cli.global, command),
         Command::Export(args) => transfer::export(&cli.global, args),

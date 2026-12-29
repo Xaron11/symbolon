@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use symbolon_core::catalog::TransferError;
 use symbolon_core::exec::ExecError;
+use symbolon_core::job::JobError;
 use symbolon_core::plan::PlanError;
 use symbolon_core::scan::ScanError;
 
@@ -62,6 +63,10 @@ impl Exit {
                             | ExecError::Unfinished { .. }
                             | ExecError::PlanChanged(_)
                     )
+                )
+                || matches!(
+                    cause.downcast_ref::<JobError>(),
+                    Some(JobError::Running(_) | JobError::UnfinishedPlan { .. })
                 )
                 || matches!(
                     cause.downcast_ref::<PlanError>(),

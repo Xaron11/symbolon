@@ -200,6 +200,24 @@ Delete 1 file (9 B) from the quarantine at /mnt/usb/Documents for good? This can
 
 `restore` moves the files of a run back to where they were, and leaves those whose place is taken. It works without the catalog that made the plan. `empty` is the only command that deletes files, and it keeps runs of a plan that is not finished. Name runs to delete only those.
 
+### Save a comparison
+
+A comparison that you make again and again can be saved, with what each location is for and its settings:
+
+```console
+$ symbolon job add images --source disk1 --backup disk2 --backup disk3 --ignore '*.tmp'
+NAME    SOURCE  BACKUPS       ONLY COMPARED  LAST RUN
+images  disk1   disk2, disk3  -              never
+$ symbolon job add phone --compare phone --compare nas:Phone
+```
+
+A saved comparison has either one `--source` with its `--backup`s, or only locations to `--compare`. Compared locations can be added to the first kind as well. No location has to be connected or scanned for this. Running a saved comparison is not possible yet. Several sources are not supported yet.
+
+- `--new`, `--changed` and `--extra` say how plans list files that a backup does not have, files with other content, and files that only a backup has: `ticked`, `unticked` or `omit`. New and changed files start out ticked, extra ones unticked.
+- `--permissions`, `--case-insensitive`, `--nfc`, `--fast` and `--ignore` work as in `plan create` and `diff`.
+
+`job list` shows all of them and `job show images` one with its settings. `job edit images --extra omit` changes only what is given. A side given there replaces all sides, `--ignore` replaces all patterns, `--no-ignore` removes them, and `--permissions=false` or `--fast off` turns a setting off. `job remove images` forgets the saved comparison but no files or applied plans. [ADR-0029](adr/0029-saved-comparisons.md) has the reasons.
+
 ### Find duplicates
 
 ```console

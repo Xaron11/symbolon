@@ -7,7 +7,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use symbolon_core::catalog::HashPolicy;
 use symbolon_core::compare::Category;
 use symbolon_core::hash::HashAlgo;
-use symbolon_core::plan::ActionKind;
+use symbolon_core::plan::{ActionKind, Tick};
 use symbolon_core::source::EntryKind;
 
 use crate::output::Format;
@@ -54,6 +54,9 @@ pub(crate) enum Command {
     Scan(ScanArgs),
     /// Compare locations, or folders of them; exits 1 if anything differs
     Diff(DiffArgs),
+    /// Save comparisons to use again: which locations, what each is for, and settings
+    #[command(subcommand)]
+    Job(JobCommand),
     /// Plan changes that make backups match a source, review and apply them, and undo that
     #[command(subcommand)]
     Plan(PlanCommand),
@@ -81,6 +84,121 @@ pub(crate) enum Command {
         #[arg(long, value_name = "DIR")]
         out: PathBuf,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum JobCommand {
+    /// Save a comparison: one source with its backups, or locations that are only compared
+    Add {
+        /// Its name
+        name: String,
+        #[command(flatten)]
+        options: JobOptions,
+    },
+    /// List saved comparisons
+    List,
+    /// Show a saved comparison's sides, settings and last run
+    Show {
+        /// Its name
+        name: String,
+    },
+    /// Change a saved comparison. What is not given stays, but a side given replaces all sides, and
+    /// --ignore replaces all patterns
+    Edit(JobEditArgs),
+    /// Forget a saved comparison and its plan that waits for review; no files are touched
+    Remove {
+        /// Its name
+        name: String,
+    },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct JobOptions {
+    /// Where files are copied from, as LABEL or LABEL:folder/in/it; never written to
+    #[arg(long, value_name = "SIDE")]
+    pub(crate) source: Vec<String>,
+    /// A location to bring in line with the source; repeatable
+    #[arg(long, value_name = "SIDE")]
+    pub(crate) backup: Vec<String>,
+    /// A location that is only compared; repeatable
+    #[arg(long, value_name = "SIDE")]
+    pub(crate) compare: Vec<String>,
+    /// How plans list files that a backup does not have (at first: ticked)
+    #[arg(long = "new", value_enum, value_name = "HOW")]
+    pub(crate) new_files: Option<TickArg>,
+    /// How plans list files with other content in a backup, and moved ones (at first: ticked)
+    #[arg(long, value_enum, value_name = "HOW")]
+    pub(crate) changed: Option<TickArg>,
+    /// How plans list files that only a backup has (at first: unticked)
+    #[arg(long, value_enum, value_name = "HOW")]
+    pub(crate) extra: Option<TickArg>,
+    /// Give copies the permissions of the source file
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    pub(crate) permissions: Option<bool>,
+    /// Match paths regardless of letter case
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    pub(crate) case_insensitive: Option<bool>,
+    /// Match paths regardless of Unicode normalization (NFC and NFD spellings)
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    pub(crate) nfc: Option<bool>,
+    /// Treat files with equal size and modification times within this tolerance as equal
+    /// without hashing, for example 2s; `off` to hash them
+    #[arg(long, value_name = "TOLERANCE", value_parser = parse_fast)]
+    pub(crate) fast: Option<Fast>,
+    /// Leave out paths matching a pattern in .gitignore syntax, on every side; repeatable
+    #[arg(long = "ignore", value_name = "PATTERN")]
+    pub(crate) ignore: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+#[command(group(clap::ArgGroup::new("change").required(true).multiple(true).args([
+    "name", "source", "backup", "compare", "new_files", "changed", "extra", "permissions",
+    "case_insensitive", "nfc", "fast", "ignore", "no_ignore",
+])))]
+pub(crate) struct JobEditArgs {
+    /// The saved comparison's current name
+    #[arg(value_name = "NAME")]
+    pub(crate) job: String,
+    /// A new name
+    #[arg(long, value_name = "NEW_NAME")]
+    pub(crate) name: Option<String>,
+    /// Leave nothing out
+    #[arg(long, conflicts_with = "ignore")]
+    pub(crate) no_ignore: bool,
+    #[command(flatten)]
+    pub(crate) options: JobOptions,
+}
+
+/// How a plan lists a group of changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum TickArg {
+    /// Listed and applied
+    Ticked,
+    /// Listed, and applied only once ticked
+    Unticked,
+    /// Not listed
+    Omit,
+}
+
+impl From<TickArg> for Tick {
+    fn from(tick: TickArg) -> Self {
+        match tick {
+            TickArg::Ticked => Self::Ticked,
+            TickArg::Unticked => Self::Unticked,
+            TickArg::Omit => Self::Omit,
+        }
+    }
+}
+
+/// The tolerance of the fast mode; `None` turns it off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Fast(pub(crate) Option<Duration>);
+
+fn parse_fast(text: &str) -> Result<Fast, String> {
+    if text == "off" {
+        return Ok(Fast(None));
+    }
+    parse_duration(text).map(|tolerance| Fast(Some(tolerance)))
 }
 
 #[derive(Debug, Subcommand)]

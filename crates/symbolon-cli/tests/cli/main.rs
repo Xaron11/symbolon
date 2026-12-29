@@ -7,6 +7,7 @@ mod devices;
 mod diff;
 mod dupes;
 mod generate;
+mod job;
 mod location;
 mod phones;
 mod plan;
