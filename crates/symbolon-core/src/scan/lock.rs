@@ -31,16 +31,23 @@ impl LocationLock {
 
     /// `None` if someone else holds it.
     pub(crate) fn try_acquire(catalog: &Catalog, location: &Location) -> io::Result<Option<Self>> {
-        let dir = lock_dir(catalog.path());
-        private::create_dir_all(&dir)?;
-        let path = dir.join(format!("{}.lock", location.id.get()));
-        private::create_file(&path)?;
-        let file = File::options().write(true).open(&path)?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(Self { _file: file })),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(e)) => Err(e),
-        }
+        let file = try_lock(catalog, &location.id.get().to_string())?;
+        Ok(file.map(|file| Self { _file: file }))
+    }
+}
+
+/// Locks the catalog's lock file `name` until the returned file is closed; `None` if someone else
+/// holds it.
+pub(crate) fn try_lock(catalog: &Catalog, name: &str) -> io::Result<Option<File>> {
+    let dir = lock_dir(catalog.path());
+    private::create_dir_all(&dir)?;
+    let path = dir.join(format!("{name}.lock"));
+    private::create_file(&path)?;
+    let file = File::options().write(true).open(&path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e),
     }
 }
 

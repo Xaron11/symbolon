@@ -23,7 +23,7 @@ The catalog is one SQLite database. Its schema is a public contract: the CLI, th
 
 ### `meta`
 
-Key/value facts about the file: `kind` (`catalog` or `export`), `created_at`, `created_by` (app version). Exports add `exported_at`, `exported_by`, and the exported location's `label`, `hash_algo`, `path_encoding` and `fingerprint` (when known).
+Key/value facts about the file: `kind` (`catalog` or `export`), `created_at`, `created_by` (app version), and `last_plan`, the highest number of a deleted plan, which no later plan gets. Exports add `exported_at`, `exported_by`, and the exported location's `label`, `hash_algo`, `path_encoding` and `fingerprint` (when known).
 
 ### `locations`
 
@@ -98,7 +98,7 @@ One row per change, in the order of `seq`. These rows are also the journal: each
 | `plan_id`, `seq`                                                     | Unique together; cascades on delete.                                                                                    |
 | `kind`                                                               | `mkdir`, `copy`, `replace`, `move`, `quarantine` or `problem`.                                                          |
 | `ticked`                                                             | Whether applying the plan includes the action. Always 0 for `problem`.                                                  |
-| `proposed`                                                           | The tick the planner chose (v7); NULL in plans made before v7.                                                          |
+| `proposed`                                                           | The tick the planner chose (v7); NULL if it was not kept.                                                               |
 | `note`                                                               | Why it is unticked, or what the problem is; NULL otherwise.                                                             |
 | `src_side`, `src_path_raw`, `src_size`, `src_mtime_ns`, `src_digest` | The file to copy, as the catalog knew it. For `move`, the file's current path in the backup. NULL when nothing is read. |
 | `dst_side`, `dst_path_raw`                                           | The path in the backup that changes.                                                                                    |

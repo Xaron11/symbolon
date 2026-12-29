@@ -25,6 +25,7 @@
 //! | [`compare`]   | `Comparison` of two or more sides: categories, summary, rows, resolving |
 //! | [`catalog`]   | SQLite catalog: opening, migrations, locations, export and import       |
 //! | [`plan`]      | Reviewable lists of changes that make backups match a source (M7)       |
+//! | [`job`]       | Saved comparisons: what to compare again and how                        |
 //! | `exec`        | `Executor`: apply, continue and undo plans; quarantine (feature `exec`) |
 //! | [`pathkey`]   | Lossless relative paths and normalized matching keys                    |
 //! | [`hash`]      | Hash algorithms, streaming full digests and partial digests             |
@@ -55,6 +56,7 @@ pub mod exec;
 pub mod hash;
 pub mod identity;
 mod ignore_set;
+pub mod job;
 pub mod pathkey;
 pub mod plan;
 pub mod query;
