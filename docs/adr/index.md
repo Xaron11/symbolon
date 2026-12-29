@@ -32,6 +32,7 @@ An architecture decision record (ADR) captures one significant decision: the con
 | [0026](0026-desktop-app-distribution.md)                | Shipping the desktop app                                                           |
 | [0027](0027-project-direction.md)                       | Project direction: audience, 0.x releases, sources and clients after M8            |
 | [0028](0028-safe-writes.md)                             | Safe writes: plans, location IDs, verified copies, quarantine, journal             |
+| [0029](0029-saved-comparisons.md)                       | Saved comparisons: stored in the catalog, shapes, removal                          |
 
 ## Writing a new ADR
 

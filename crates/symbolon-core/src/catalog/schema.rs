@@ -2,7 +2,7 @@
 //!
 //! Never edit a released migration; add a new one and a fixture (`docs/schema.md`).
 
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7];
 
 /// Schema version this build creates and understands.
 #[expect(
@@ -179,4 +179,56 @@ CREATE TABLE plan_folders (
     path_raw BLOB NOT NULL,
     PRIMARY KEY (plan_id, side_index, path_raw)
 ) STRICT, WITHOUT ROWID;
+";
+
+/// Saved comparisons (ADR-0029), called jobs here and in the CLI. `job_choices` are ticks that the
+/// user changed in the plan of a saved comparison, kept for its next plan. `plan_actions.proposed`
+/// is the tick the planner chose, so a choice is a row where `ticked` differs from it.
+const V7: &str = r"
+CREATE TABLE jobs (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL,
+    new_files TEXT NOT NULL CHECK (new_files IN ('ticked', 'unticked', 'omit')),
+    changed TEXT NOT NULL CHECK (changed IN ('ticked', 'unticked', 'omit')),
+    extra TEXT NOT NULL CHECK (extra IN ('ticked', 'unticked', 'omit')),
+    permissions INTEGER NOT NULL CHECK (permissions IN (0, 1)),
+    nfc INTEGER NOT NULL CHECK (nfc IN (0, 1)),
+    case_insensitive INTEGER NOT NULL CHECK (case_insensitive IN (0, 1)),
+    fast_ms INTEGER,
+    ignore_patterns TEXT NOT NULL,
+    last_run_at INTEGER,
+    last_outcome TEXT CHECK (last_outcome IN
+        ('planned', 'up_to_date', 'compared', 'stopped', 'interrupted', 'failed')),
+    last_detail TEXT
+) STRICT;
+
+CREATE TABLE job_sides (
+    job_id INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    side_index INTEGER NOT NULL,
+    location_id INTEGER REFERENCES locations (id) ON DELETE SET NULL,
+    label TEXT NOT NULL,
+    subpath TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('source', 'backup', 'compare', 'sync')),
+    PRIMARY KEY (job_id, side_index)
+) STRICT;
+
+CREATE TABLE job_choices (
+    id INTEGER PRIMARY KEY,
+    job_id INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    src_location_id INTEGER REFERENCES locations (id) ON DELETE CASCADE,
+    src_path_raw BLOB, src_size INTEGER, src_mtime_ns INTEGER,
+    dst_location_id INTEGER NOT NULL REFERENCES locations (id) ON DELETE CASCADE,
+    dst_path_raw BLOB NOT NULL,
+    old_size INTEGER, old_mtime_ns INTEGER,
+    ticked INTEGER NOT NULL CHECK (ticked IN (0, 1))
+) STRICT;
+
+CREATE INDEX job_choices_target ON job_choices (job_id, dst_location_id, dst_path_raw);
+
+ALTER TABLE plans ADD COLUMN job_id INTEGER REFERENCES jobs (id) ON DELETE SET NULL;
+ALTER TABLE plans ADD COLUMN closed INTEGER NOT NULL DEFAULT 0 CHECK (closed IN (0, 1));
+ALTER TABLE plan_actions ADD COLUMN proposed INTEGER CHECK (proposed IN (0, 1));
+CREATE INDEX plans_job ON plans (job_id) WHERE job_id IS NOT NULL;
 ";
