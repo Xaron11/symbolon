@@ -28,6 +28,7 @@ use rusqlite::Connection;
 
 use crate::catalog::{Catalog, CatalogError};
 use crate::hash::{Digest, HashAlgo, PartialDigest};
+use crate::ignore_set::{IgnoreSet, InvalidPattern};
 use crate::pathkey::{KeyOptions, PathEncoding, PathKey, RelPath};
 use crate::query::{Cursor, HashState, Page, PageOf};
 use crate::source::EntryKind;
@@ -56,6 +57,20 @@ pub enum CompareError {
     #[error("locations use different hash algorithms ({}); rehash them with one algorithm first",
         .0.iter().map(|(label, algo)| format!("{label}: {algo}")).collect::<Vec<_>>().join(", "))]
     AlgorithmMismatch(Vec<(String, HashAlgo)>),
+    /// A pattern in [`CompareOptions::ignore`] that is not valid `.gitignore` syntax.
+    #[error("invalid ignore pattern {pattern:?}: {message}")]
+    InvalidPattern {
+        /// The pattern.
+        pattern: String,
+        /// What is wrong with it.
+        message: String,
+    },
+}
+
+impl From<InvalidPattern> for CompareError {
+    fn from(InvalidPattern { pattern, message }: InvalidPattern) -> Self {
+        Self::InvalidPattern { pattern, message }
+    }
 }
 
 /// One side of a comparison: a location, or a subdirectory of it.
@@ -128,6 +143,11 @@ pub struct CompareOptions {
     /// Also find duplicates within each side: [`Comparison::hash_needs`] then includes files
     /// that share a size with another file of the same side. Off by default (extra hashing).
     pub duplicates: bool,
+    /// Leaves out what these patterns match, on every side: it is not in any row, total or
+    /// [`Comparison::hash_needs`]. In `.gitignore` syntax, matched from each side's folder and
+    /// with [`CompareOptions::keys`]. Unlike the patterns of a location, they change nothing in
+    /// the catalog.
+    pub ignore: Vec<String>,
 }
 
 impl CompareOptions {
@@ -142,6 +162,13 @@ impl CompareOptions {
     #[must_use]
     pub fn duplicates(mut self, duplicates: bool) -> Self {
         self.duplicates = duplicates;
+        self
+    }
+
+    /// Sets [`CompareOptions::ignore`].
+    #[must_use]
+    pub fn ignore(mut self, patterns: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.ignore = patterns.into_iter().map(Into::into).collect();
         self
     }
 
@@ -576,6 +603,8 @@ impl Comparison {
     ///   side is enough with [`CompareOptions::duplicates`], to find its duplicates.
     /// - [`CompareError::Catalog`] for unknown locations.
     /// - [`CompareError::AlgorithmMismatch`] if the locations use different hash algorithms.
+    /// - [`CompareError::InvalidPattern`] for a pattern in [`CompareOptions::ignore`] that is not
+    ///   valid.
     pub fn new(
         catalog: &Catalog,
         sides: &[Side],
@@ -585,11 +614,15 @@ impl Comparison {
         if !(fewest..=MAX_SIDES).contains(&sides.len()) {
             return Err(CompareError::SideCount(sides.len()));
         }
+        let ignore = IgnoreSet::new(&options.ignore, options.keys)?;
         let conn = catalog.connect()?;
         // A page cache for the temporary tables of large comparisons (a budget, not an
         // allocation).
         conn.pragma_update(Some("temp"), "cache_size", -131_072)?;
         sql::register_functions(&conn)?;
+        if !options.ignore.is_empty() {
+            sql::register_ignored(&conn, ignore)?;
+        }
         let infos = sides
             .iter()
             .map(|side| sql::resolve_side(&conn, side))

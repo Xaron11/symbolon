@@ -3,11 +3,13 @@
 use std::fs;
 
 use crossbeam_channel::bounded;
+use symbolon_core::compare::{CompareOptions, Comparison, Side};
 use symbolon_core::exec::{
     Checkpoint, ExecError, ExecOptions, ExecSummary, Executor, Fault, empty_quarantine,
     needs_confirmation, quarantine_files, quarantine_runs, restore_run,
 };
-use symbolon_core::plan::{PlanId, PlanOptions, PlanRows, PlanStatus, Role};
+use symbolon_core::pathkey::KeyOptions;
+use symbolon_core::plan::{PlanError, PlanId, PlanOptions, PlanRows, PlanStatus, Role};
 
 use super::faults::{BACKUP, SOURCE, crash, crash_at, crash_when, quarantined};
 use super::{Fixture, confirmed, tree};
@@ -292,4 +294,122 @@ fn a_twin_set_aside_by_a_crash_is_cleaned_up() {
     fs::rename(root.join("old"), &aside).unwrap();
     f.apply(plan).unwrap();
     assert_eq!(f.files("bak"), f.files("src"));
+}
+
+/// `kind path`, for each action.
+fn planned(f: &Fixture, plan: PlanId) -> Vec<String> {
+    f.actions(plan)
+        .iter()
+        .map(|a| format!("{} {}", a.kind.name(), a.target.path))
+        .collect()
+}
+
+#[test]
+fn what_the_source_location_ignores_is_not_planned_as_removed() {
+    let f = Fixture::new();
+    f.location_ignoring(
+        "src",
+        &["/pics/cache/"],
+        &[("pics/a", "1"), ("pics/cache/x", "2")],
+    );
+    f.location(
+        "bak",
+        &[("cache/x", "2"), ("cache/deep/y", "3"), ("old", "4")],
+    );
+    // Patterns of a location count from its root, not from the compared folder.
+    let plan = f.create(&["src:pics", "bak"]).unwrap();
+    assert_eq!(planned(&f, plan), ["copy a", "quarantine old"]);
+}
+
+#[test]
+fn a_file_the_source_location_ignores_is_not_moved_away() {
+    let f = Fixture::new();
+    f.location_ignoring("src", &["cache/"], &[("a", "same"), ("cache/a", "same")]);
+    f.location("bak", &[("cache/a", "same")]);
+    let plan = f.create(&["src", "bak"]).unwrap();
+    assert_eq!(planned(&f, plan), ["copy a"]);
+}
+
+/// A plan from `src` to `bak`, matched regardless of letter case.
+fn plan_ignoring_case(f: &Fixture, patterns: &[&str]) -> PlanId {
+    let keys = KeyOptions {
+        case_insensitive: true,
+        ..KeyOptions::default()
+    };
+    let options = CompareOptions::default()
+        .keys(keys)
+        .ignore(patterns.iter().copied());
+    let sides = [Side::location("src"), Side::location("bak")];
+    let cmp = Comparison::new(&f.catalog, &sides, options).unwrap();
+    let roles = [Role::Source, Role::Backup];
+    f.plans()
+        .create(&cmp, &roles, PlanOptions::default())
+        .unwrap()
+}
+
+#[test]
+fn ignored_folders_match_in_the_letter_case_of_the_comparison() {
+    let source = [
+        ("ZDJĘCIA/a", "same"),
+        ("ZDJĘCIA/b", "two"),
+        ("copy", "same"),
+    ];
+    let backup = [("zdjęcia/a", "same"), ("zdjęcia/b", "two")];
+    let f = Fixture::pair(&source, &backup);
+    let plan = plan_ignoring_case(&f, &["ZDJĘCIA/"]);
+    assert_eq!(planned(&f, plan), ["copy copy"]);
+
+    let f = Fixture::new();
+    f.location_ignoring("src", &["ZDJĘCIA/"], &source);
+    f.location("bak", &backup);
+    let plan = plan_ignoring_case(&f, &[]);
+    assert_eq!(planned(&f, plan), ["copy copy"]);
+}
+
+#[test]
+fn relaxed_matching_never_shrinks_what_the_source_ignores() {
+    let f = Fixture::new();
+    let source = [("x.jpg", "same"), ("y.jpg", "two"), ("copy", "same")];
+    f.location_ignoring("src", &["*.jpg", "!*.JPG"], &source);
+    f.location("bak", &[("x.jpg", "same"), ("y.jpg", "two")]);
+    let plan = plan_ignoring_case(&f, &[]);
+    assert_eq!(planned(&f, plan), ["copy copy"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn names_that_are_not_unicode_are_ignored_like_in_a_scan() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let f = Fixture::new();
+    let name = std::ffi::OsStr::from_bytes(b"dir\xE9");
+    for label in ["src", "bak"] {
+        fs::create_dir(f.root(label)).unwrap();
+        fs::write(f.root(label).join(name), "x").unwrap();
+    }
+    f.location_ignoring("src", &["dir?"], &[("a", "1")]);
+    f.location("bak", &[]);
+    let plan = f.create(&["src", "bak"]).unwrap();
+    assert_eq!(planned(&f, plan), ["copy a"]);
+}
+
+#[test]
+fn what_the_backup_location_ignores_is_not_copied() {
+    let f = Fixture::new();
+    f.location("src", &[("a.raw", "1"), ("b.jpg", "2"), ("skip/c", "3")]);
+    f.location_ignoring("bak", &["*.raw", "/in/skip/"], &[]);
+    f.location("bak2", &[]);
+    let plan = f.create(&["src", "bak:in", "bak2"]).unwrap();
+    assert_eq!(
+        planned(&f, plan),
+        ["copy a.raw", "copy b.jpg", "copy in/b.jpg", "copy skip/c"]
+    );
+}
+
+#[test]
+fn a_file_the_backup_would_ignore_at_its_new_path_stays() {
+    let f = Fixture::new();
+    f.location("src", &[("cache/a", "same"), ("b", "1")]);
+    f.location_ignoring("bak", &["cache/"], &[("a", "same"), ("b", "1")]);
+    let error = f.create(&["src", "bak"]).unwrap_err();
+    assert!(matches!(error, PlanError::NothingToPlan), "{error}");
 }

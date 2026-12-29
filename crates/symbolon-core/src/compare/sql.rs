@@ -10,6 +10,7 @@ use super::{
 };
 use crate::catalog::CatalogError;
 use crate::hash::{Digest, PartialDigest};
+use crate::ignore_set::IgnoreSet;
 use crate::pathkey::{KeyOptions, PathKey, RelPath};
 use crate::query::{Cursor, HashState, Page, PageOf};
 use crate::source::EntryKind;
@@ -33,6 +34,15 @@ pub(super) fn register_functions(conn: &Connection) -> rusqlite::Result<()> {
     conn.create_scalar_function("sym_ext", 1, flags, |ctx| {
         let name: String = ctx.get(0)?;
         Ok(extension(&name))
+    })
+}
+
+/// `sym_ignored(rel, is_dir)`: whether the comparison's ignore patterns leave the entry out.
+pub(super) fn register_ignored(conn: &Connection, ignore: IgnoreSet) -> rusqlite::Result<()> {
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function("sym_ignored", 2, flags, move |ctx| {
+        let key: String = ctx.get(0)?;
+        Ok(ignore.matches(&PathKey::from_stored(key), ctx.get(1)?))
     })
 }
 
@@ -148,8 +158,13 @@ pub(super) fn load(
     let tx = conn.transaction()?;
     tx.execute_batch("DELETE FROM temp.cmp_files; DELETE FROM temp.cmp_rows;")?;
     tx.execute_batch(DROP_FILE_INDEXES)?;
+    let kept = if options.ignore.is_empty() {
+        ""
+    } else {
+        "WHERE NOT sym_ignored(rel, kind = 'dir')"
+    };
     {
-        let mut insert = tx.prepare(
+        let mut insert = tx.prepare(&format!(
             "INSERT INTO temp.cmp_files
                  (side, entry_id, raw, rel, norm, kind, target, size, mtime_ns, partial, full)
              SELECT :side, id, rel_path_raw, rel,
@@ -163,8 +178,8 @@ pub(super) fn load(
                      FROM main.entries
                      WHERE location_id = :location AND kind IN ('file', 'symlink', 'dir')
                        AND (:prefix = '' OR (path_key > :prefix || '/' AND path_key < :prefix || '0'))
-             )",
-        )?;
+             ) {kept}",
+        ))?;
         for (index, side) in sides.iter().enumerate() {
             insert.execute(named_params! {
                 ":side": index,

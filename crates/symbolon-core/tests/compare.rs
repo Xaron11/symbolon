@@ -1435,3 +1435,121 @@ mod filters_and_duplicates {
         assert_eq!(seen, 5);
     }
 }
+
+fn ignoring<const N: usize>(patterns: [&str; N]) -> CompareOptions {
+    CompareOptions::default().ignore(patterns)
+}
+
+fn keys(comparison: &Comparison) -> Vec<String> {
+    classes(comparison).into_keys().collect()
+}
+
+#[test]
+fn ignored_files_are_left_out_on_every_side() {
+    let fx = Fixture::new();
+    fx.eager(
+        "a",
+        &[
+            ("keep.txt", "k"),
+            ("node_modules/x.js", "x"),
+            ("src/node_modules/y.js", "y"),
+        ],
+    );
+    fx.eager("b", &[("node_modules/z.js", "z"), ("src/main.js", "m")]);
+    let cmp = fx.compare(&["a", "b"], ignoring(["node_modules/"]));
+    assert_eq!(
+        classes(&cmp),
+        BTreeMap::from([
+            ("keep.txt".to_owned(), (Category::OnlyIn, vec![0], false)),
+            ("src/main.js".to_owned(), (Category::OnlyIn, vec![1], false)),
+        ])
+    );
+    assert_eq!(cmp.summary().unwrap().entries(), 2);
+}
+
+#[test]
+fn ignored_files_are_never_hashed() {
+    let fx = Fixture::new();
+    for (label, contents) in [("a", "aaaa"), ("b", "bbbb")] {
+        fx.location(
+            label,
+            HashPolicy::Lazy,
+            HashAlgo::Blake3,
+            &[("target/out", contents, 1_000)],
+        );
+    }
+    let all = fx.compare(&["a", "b"], CompareOptions::default());
+    assert_eq!(all.hash_needs().unwrap().len(), 2);
+    let cmp = fx.compare(&["a", "b"], ignoring(["target/"]));
+    assert_eq!(cmp.hash_needs().unwrap().len(), 0);
+}
+
+#[test]
+fn patterns_match_from_the_compared_folder() {
+    let fx = Fixture::new();
+    fx.eager(
+        "a",
+        &[("Projects/target/x", "x"), ("Projects/app/target/y", "y")],
+    );
+    fx.eager("b", &[("other", "o")]);
+    let cmp = fx.compare(&["a:Projects", "b"], ignoring(["/target/"]));
+    assert_eq!(keys(&cmp), ["app/target/y", "other"]);
+}
+
+#[test]
+fn a_later_pattern_brings_files_back() {
+    let fx = Fixture::new();
+    fx.eager(
+        "a",
+        &[("x.log", "x"), ("keep.log", "k"), ("logs/keep.log", "l")],
+    );
+    fx.eager("b", &[("other", "o")]);
+    let cmp = fx.compare(&["a", "b"], ignoring(["*.log", "!keep.log"]));
+    assert_eq!(keys(&cmp), ["keep.log", "logs/keep.log", "other"]);
+
+    // As in git and in scans, nothing beneath an ignored folder can be brought back.
+    let cmp = fx.compare(&["a", "b"], ignoring(["logs/", "!keep.log"]));
+    assert_eq!(keys(&cmp), ["keep.log", "other", "x.log"]);
+}
+
+#[test]
+fn patterns_follow_the_matching_options() {
+    let fx = Fixture::new();
+    fx.eager("a", &[("a.log", "x"), ("Cafe\u{301}.txt", "menu")]);
+    fx.eager("b", &[("other", "o")]);
+    let patterns = ["*.LOG", "Café.txt"];
+    assert_eq!(
+        keys(&fx.compare(&["a", "b"], ignoring(patterns))),
+        ["Cafe\u{301}.txt", "a.log", "other"]
+    );
+    let both = KeyOptions {
+        nfc: true,
+        case_insensitive: true,
+    };
+    assert_eq!(
+        keys(&fx.compare(&["a", "b"], ignoring(patterns).keys(both))),
+        ["other"]
+    );
+}
+
+#[test]
+fn patterns_match_names_with_escaped_characters() {
+    let fx = Fixture::new();
+    fx.eager("a", &[("100%/x", "x"), ("y", "y")]);
+    fx.eager("b", &[("other", "o")]);
+    let cmp = fx.compare(&["a", "b"], ignoring(["100%/"]));
+    assert_eq!(keys(&cmp), ["other", "y"]);
+}
+
+#[test]
+fn an_invalid_pattern_is_an_error() {
+    let fx = Fixture::new();
+    fx.eager("a", &[("f", "x")]);
+    fx.eager("b", &[("f", "x")]);
+    let sides = [Side::location("a"), Side::location("b")];
+    let err = Comparison::new(&fx.catalog, &sides, ignoring(["a{b"])).unwrap_err();
+    assert!(
+        matches!(&err, CompareError::InvalidPattern { pattern, .. } if pattern == "a{b"),
+        "{err}"
+    );
+}

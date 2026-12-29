@@ -54,6 +54,7 @@ pub mod compare;
 pub mod exec;
 pub mod hash;
 pub mod identity;
+mod ignore_set;
 pub mod pathkey;
 pub mod plan;
 pub mod query;

@@ -80,8 +80,8 @@ pub enum PlanError {
         /// The location's label.
         label: String,
     },
-    /// The backups already match, as far as a plan could make them.
-    #[error("the backups already match the source; there is nothing to do")]
+    /// The backups already match, as far as a plan could make them: what is ignored is not planned.
+    #[error("there is nothing to do: the backups match the source, not counting ignored files")]
     NothingToPlan,
     /// No plan has this id.
     #[error("no plan {0}")]

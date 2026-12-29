@@ -101,7 +101,9 @@ impl From<CompareError> for ApiError {
     fn from(error: CompareError) -> Self {
         let kind = match error {
             CompareError::Catalog(error) => return error.into(),
-            CompareError::SideCount(_) | CompareError::InvalidSide(_) => ErrorKind::InvalidInput,
+            CompareError::SideCount(_)
+            | CompareError::InvalidSide(_)
+            | CompareError::InvalidPattern { .. } => ErrorKind::InvalidInput,
             CompareError::AlgorithmMismatch(_) => ErrorKind::AlgorithmMismatch,
             CompareError::Sqlite(_) => ErrorKind::Internal,
         };

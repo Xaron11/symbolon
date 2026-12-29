@@ -143,7 +143,7 @@ Rules:
 - Do not follow symlinks by default; record them as entries of kind `symlink`. Detect and avoid cycles.
 - Handle unreadable files, permission errors, files changing during hashing, and vanishing devices. Record warnings per entry, never abort the whole scan for one file.
 - Scans must be resumable after crash or unplug.
-- Ignore patterns (`.gitignore` style) per location.
+- Ignore patterns (`.gitignore` style) per location; a comparison can have its own (ADR-0010).
 
 ## 6. Android (v1, no app)
 

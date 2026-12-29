@@ -14,7 +14,8 @@ M2 compares two or more locations from the catalog (spec §7): identical, differ
 - A comparison has N ≥ 2 **sides**. A side is a location label with an optional subpath (`label:sub/path`); the same location may appear twice with different subpaths. Keys are taken relative to the subpath.
 - All sides must use the same hash algorithm; otherwise `Comparison::new` fails with an error naming every location and its algorithm. Rehashing is a client action.
 - Only regular files take part in M2. [ADR-0019](0019-directories-and-symlinks-in-comparisons.md) adds directories and symlinks.
-- Options: `KeyOptions` (NFC, case-insensitive), an opt-in fast mode that assumes equal content from equal size and mtime (with a tolerance), and whether to list duplicates.
+- Options: `KeyOptions` (NFC, case-insensitive), an opt-in fast mode that assumes equal content from equal size and mtime (with a tolerance), whether to list duplicates, and ignore patterns.
+- **Ignore patterns** use `.gitignore` syntax and leave entries out on every side before anything is classified, counted or hashed. They are matched on the path relative to the side's subpath, with the same `KeyOptions` as the rows, and from the top folder down, so nothing beneath an ignored folder can be re-included. A folder-only pattern such as `build/` leaves a file named `build` on another side in the comparison. A location's own patterns (spec §5.4) keep files out of the catalog instead. A comparison still shows what one side's location ignores and another recorded, but a plan treats it as unknown there: never a removal or a new file.
 
 ### Rows and categories
 

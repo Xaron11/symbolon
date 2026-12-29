@@ -489,3 +489,15 @@ fn problems_are_not_passed_over_in_silence() {
     assert_eq!(run.code, 0);
     assert!(run.stderr.contains("1 problem"), "{}", run.stderr);
 }
+
+#[test]
+fn plan_create_leaves_out_ignored_files() {
+    let env = scanned(SOURCE, BACKUP);
+    env.ok(&[
+        "plan", "create", "src", "bak", "--ignore", "new/", "--ignore", "extra.*",
+    ]);
+    let plan = env.ok(&["plan", "show", "1"]);
+    assert!(plan.contains("changed.txt"), "{plan}");
+    assert!(!plan.contains("file.txt"), "{plan}");
+    assert!(!plan.contains("extra.txt"), "{plan}");
+}

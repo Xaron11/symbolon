@@ -99,3 +99,13 @@ fn folders_sizes_and_several_locations() {
     assert_eq!(env.run(&["dupes"]).code, 2);
     assert_eq!(env.run(&["dupes", "nope"]).code, 3);
 }
+
+#[test]
+fn ignored_paths_are_not_duplicates() {
+    let found = json(&env("lazy"), &["photos", "--ignore", "copy/"]);
+    assert_eq!(found["groups"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        found["groups"][0]["paths"],
+        serde_json::json!(["doc.txt", "old/doc.txt"])
+    );
+}
