@@ -303,7 +303,13 @@ fn removing_keeps_applied_plans_and_deletes_a_waiting_one() {
     f.sql(
         "INSERT INTO plans (id, created_at, status, hash_algo, job_id) VALUES
              (1, 0, 'applied', 'blake3', 1), (2, 0, 'applying', 'blake3', 1),
-             (3, 0, 'draft', 'blake3', 1), (4, 0, 'draft', 'blake3', NULL);",
+             (3, 0, 'draft', 'blake3', 1), (4, 0, 'draft', 'blake3', NULL);
+         INSERT INTO plan_sides
+             (plan_id, side_index, location_id, label, root_raw, path_encoding, subpath_raw, role)
+             SELECT 2, 1, id, label, x'2F', 'posix', x'', 'backup' FROM locations
+             WHERE label = 'disk2';
+         INSERT INTO plan_actions (plan_id, seq, kind, ticked, dst_side, dst_path_raw)
+             VALUES (2, 0, 'copy', 1, 1, x'61');",
     );
     let error = f.jobs().remove(id).unwrap_err();
     assert!(

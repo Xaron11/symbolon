@@ -12,6 +12,7 @@ use crate::compare::{
 };
 use crate::hash::HashAlgo;
 use crate::ignore_set::IgnoreSet;
+use crate::job::JobId;
 use crate::pathkey::{KeyOptions, PathKey, RelPath, raw_from_escaped};
 use crate::query::Page;
 use crate::source::EntryKind;
@@ -113,9 +114,30 @@ impl Plans {
         roles: &[Role],
         options: PlanOptions,
     ) -> Result<PlanId, PlanError> {
+        let planner = self.planner(cmp, roles, options)?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let id = planner.store(&tx, cmp, rows, None)?;
+        let any: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM plan_actions WHERE plan_id = ?1)",
+            [id.get()],
+            |row| row.get(0),
+        )?;
+        if !any {
+            return Err(PlanError::NothingToPlan);
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Checks the sides and reads what planning needs besides the rows.
+    pub(super) fn planner(
+        &self,
+        cmp: &Comparison,
+        roles: &[Role],
+        options: PlanOptions,
+    ) -> Result<Planner, PlanError> {
         let sides = self.check_sides(cmp.sides(), roles, cmp.options().keys)?;
-        let planner = Planner {
-            sides: &sides,
+        Ok(Planner {
             keys: cmp.options().keys,
             assume_equal_within: cmp
                 .options()
@@ -129,44 +151,8 @@ impl Plans {
             clashes: clashes(cmp, &sides)?,
             folders: self.folders(&sides, cmp.options().keys)?,
             unread: self.unread(&sides, cmp.options().keys)?,
-        };
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let id = insert_plan(&tx, planner.hash_algo, options.permissions, &sides)?;
-        // Rows come in the comparison's order; the actions get theirs once all are known.
-        tx.execute_batch(
-            "DROP TABLE IF EXISTS temp.new_actions;
-             CREATE TEMP TABLE new_actions AS SELECT 0 AS rank, * FROM main.plan_actions LIMIT 0;",
-        )?;
-        match rows {
-            PlanRows::All => {
-                for_each_row(cmp, &RowFilter::default(), |row| planner.plan(&tx, row))?;
-            }
-            PlanRows::Matching(filter) => {
-                for_each_row(cmp, filter, |row| planner.plan(&tx, row))?;
-            }
-            PlanRows::Keys(keys) => for_each_row(cmp, &RowFilter::default(), |row| {
-                if keys.contains(&row.key) {
-                    planner.plan(&tx, row)?;
-                }
-                Ok(())
-            })?,
-        }
-        let added = tx.execute(
-            "INSERT INTO main.plan_actions
-                 (plan_id, seq, kind, ticked, note, src_side, src_path_raw, src_size, src_mtime_ns,
-                  src_digest, dst_side, dst_path_raw, old_size, old_mtime_ns, old_digest)
-             SELECT ?1, row_number() OVER (ORDER BY rank, dst_path_raw, dst_side, src_path_raw) - 1,
-                  kind, ticked, note, src_side, src_path_raw, src_size, src_mtime_ns,
-                  src_digest, dst_side, dst_path_raw, old_size, old_mtime_ns, old_digest
-             FROM temp.new_actions",
-            [id.get()],
-        )?;
-        if added == 0 {
-            return Err(PlanError::NothingToPlan);
-        }
-        tx.execute_batch("DROP TABLE temp.new_actions")?;
-        tx.commit()?;
-        Ok(id)
+            sides,
+        })
     }
 
     /// The sides with what planning needs, once they are known to fit.
@@ -437,8 +423,8 @@ enum Content {
     Unknown,
 }
 
-struct Planner<'p> {
-    sides: &'p [PlannedSide],
+pub(super) struct Planner {
+    sides: Vec<PlannedSide>,
     keys: KeyOptions,
     assume_equal_within: Option<i64>,
     hash_algo: HashAlgo,
@@ -457,7 +443,58 @@ struct Target {
     ambiguous: bool,
 }
 
-impl Planner<'_> {
+impl Planner {
+    /// Stores a draft with the actions for `rows`, which may be none. The plan of a saved
+    /// comparison also keeps the proposed ticks, to tell later which ones a person changed.
+    pub(super) fn store(
+        &self,
+        tx: &Transaction<'_>,
+        cmp: &Comparison,
+        rows: &PlanRows,
+        job: Option<JobId>,
+    ) -> Result<PlanId, PlanError> {
+        let id = insert_plan(
+            tx,
+            self.hash_algo,
+            self.options.permissions,
+            &self.sides,
+            job,
+        )?;
+        // Rows come in the comparison's order; the actions get theirs once all are known.
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS temp.new_actions;
+             CREATE TEMP TABLE new_actions AS SELECT 0 AS rank, * FROM main.plan_actions LIMIT 0;",
+        )?;
+        match rows {
+            PlanRows::All => {
+                for_each_row(cmp, &RowFilter::default(), |row| self.plan(tx, row))?;
+            }
+            PlanRows::Matching(filter) => {
+                for_each_row(cmp, filter, |row| self.plan(tx, row))?;
+            }
+            PlanRows::Keys(keys) => for_each_row(cmp, &RowFilter::default(), |row| {
+                if keys.contains(&row.key) {
+                    self.plan(tx, row)?;
+                }
+                Ok(())
+            })?,
+        }
+        tx.execute(
+            "INSERT INTO main.plan_actions
+                 (plan_id, seq, kind, ticked, proposed, note, src_side, src_path_raw, src_size,
+                  src_mtime_ns, src_digest, dst_side, dst_path_raw, old_size, old_mtime_ns,
+                  old_digest)
+             SELECT ?1, row_number() OVER (ORDER BY rank, dst_path_raw, dst_side, src_path_raw) - 1,
+                  kind, ticked, CASE WHEN ?2 AND kind != 'problem' THEN ticked END, note, src_side,
+                  src_path_raw, src_size, src_mtime_ns, src_digest, dst_side, dst_path_raw,
+                  old_size, old_mtime_ns, old_digest
+             FROM temp.new_actions",
+            params![id.get(), job.is_some()],
+        )?;
+        tx.execute_batch("DROP TABLE temp.new_actions")?;
+        Ok(id)
+    }
+
     /// Stores the actions `row` needs on each backup.
     fn plan(&self, tx: &Transaction<'_>, row: &Row) -> Result<(), PlanError> {
         let source: Vec<&Cell> = row
@@ -904,13 +941,14 @@ fn insert_plan(
     algo: HashAlgo,
     permissions: bool,
     sides: &[PlannedSide],
+    job: Option<JobId>,
 ) -> Result<PlanId, PlanError> {
     tx.execute(
-        "INSERT INTO plans (id, created_at, status, hash_algo, permissions)
+        "INSERT INTO plans (id, created_at, status, hash_algo, permissions, job_id)
          VALUES (1 + max(coalesce((SELECT max(id) FROM plans), 0),
                      coalesce((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'last_plan'), 0)),
-             ?1, 'draft', ?2, ?3)",
-        params![now_ms(), algo.name(), permissions],
+             ?1, 'draft', ?2, ?3, ?4)",
+        params![now_ms(), algo.name(), permissions, job.map(JobId::get)],
     )?;
     let id = PlanId::from_i64(tx.last_insert_rowid());
     for (index, side) in sides.iter().enumerate() {
