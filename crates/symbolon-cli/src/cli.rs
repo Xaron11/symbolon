@@ -243,6 +243,12 @@ pub(crate) enum PlanCommand {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Give up on a plan that stopped halfway, for example because a drive is lost; what was done
+    /// stays, and can still be undone
+    Close {
+        /// The plan's number, or the name of a saved comparison for the newest plan that was started
+        plan: String,
+    },
     /// Throw away a plan that was not applied
     Discard {
         /// The plan's number, or the name of a saved comparison for its newest plan

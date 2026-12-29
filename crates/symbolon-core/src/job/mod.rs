@@ -59,7 +59,7 @@ pub enum JobError {
     #[error("cannot save the comparison: {0}")]
     Shape(String),
     /// A plan of the saved comparison is only partly applied or undone.
-    #[error("plan {plan} of {name:?} is not finished; continue or undo it first")]
+    #[error("plan {plan} of {name:?} is not finished; continue, undo or close it first")]
     UnfinishedPlan {
         /// The saved comparison's name.
         name: String,

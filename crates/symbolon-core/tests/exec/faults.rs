@@ -7,8 +7,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use proptest::prelude::*;
 use symbolon_core::catalog::Whereabouts;
-use symbolon_core::exec::{Checkpoint, ExecError, ExecOptions, Executor, Fault};
-use symbolon_core::plan::{ActionKind, ActionStatus, PlanId, PlanStatus};
+use symbolon_core::exec::{
+    Checkpoint, ExecError, ExecOptions, Executor, Fault, empty_quarantine, quarantine_runs,
+    unfinished_run,
+};
+use symbolon_core::plan::{ActionFilter, ActionKind, ActionStatus, PlanId, PlanStatus, Selection};
 
 use super::{Fixture, collect, confirmed, tree};
 
@@ -296,4 +299,250 @@ proptest! {
         prop_assert_eq!(f.files("bak"), whole.files("bak"));
         prop_assert_eq!(quarantined(&f, plan), quarantined(&whole, plan));
     }
+}
+
+/// Unplugs or plugs in the backup `label`.
+fn away(f: &Fixture, label: &str) {
+    fs::rename(f.root(label), f.root(&format!("{label}-away"))).unwrap();
+}
+
+fn back(f: &Fixture, label: &str) {
+    fs::rename(f.root(&format!("{label}-away")), f.root(label)).unwrap();
+}
+
+/// A plan to `bak`, which was finished, and to `bak2`, which went away during a file.
+fn half_applied() -> (Fixture, PlanId) {
+    let f = Fixture::pair(&SOURCE, &BACKUP);
+    f.location("bak2", &BACKUP);
+    let plan = f.plan_to(&["src", "bak", "bak2"]);
+    let options = confirmed().checkpoint(|label, step| {
+        if label == "bak2" && step == Checkpoint::TempVerified {
+            Err(Fault::Crash)
+        } else {
+            Ok(())
+        }
+    });
+    crash(&f, plan, options);
+    away(&f, "bak2");
+    (f, plan)
+}
+
+#[test]
+fn closing_keeps_what_was_done_and_drops_the_rest() {
+    let f = Fixture::pair(&[("a", "a"), ("b", "b")], &[("k", "k")]);
+    let plan = f.plan();
+    // The disk is full at the second file.
+    let copied = AtomicUsize::new(0);
+    let options = confirmed().checkpoint(move |_, step| {
+        if step == Checkpoint::TempWritten && copied.fetch_add(1, Ordering::SeqCst) == 1 {
+            Err(Fault::Error(std::io::ErrorKind::StorageFull.into()))
+        } else {
+            Ok(())
+        }
+    });
+    let run = Executor::start(&f.catalog, plan, options).unwrap();
+    assert_eq!(run.wait().unwrap().stopped.len(), 1);
+    assert_eq!(f.info(plan).status, PlanStatus::Applying);
+
+    Executor::close(&f.catalog, plan).unwrap();
+    let info = f.info(plan);
+    assert_eq!((info.status, info.closed), (PlanStatus::Applied, true));
+    assert_eq!(f.statuses(plan), ["a: done", "b: skipped", "k: skipped"]);
+    let detail = f.actions(plan)[1].detail.clone();
+    assert_eq!(detail.as_deref(), Some("the plan was closed"));
+    assert_eq!(Executor::unfinished(&f.catalog).unwrap(), []);
+    assert!(matches!(f.apply(plan), Err(ExecError::NothingToDo)));
+
+    Executor::undo(&f.catalog, plan, confirmed())
+        .unwrap()
+        .wait()
+        .unwrap();
+    assert_eq!(f.files("bak"), tree(&[("k", "k")]));
+}
+
+#[test]
+fn a_closed_plan_can_be_undone_on_the_drive_that_is_there() {
+    let (f, plan) = half_applied();
+    let undo = || Executor::undo(&f.catalog, plan, confirmed());
+    assert!(matches!(undo(), Err(ExecError::NotHere { .. })));
+    Executor::close(&f.catalog, plan).unwrap();
+    assert_eq!(Executor::unfinished(&f.catalog).unwrap(), []);
+    undo().unwrap().wait().unwrap();
+    assert_eq!(f.files("bak"), tree(&BACKUP));
+    assert_eq!(Executor::unfinished(&f.catalog).unwrap(), []);
+    // With nothing but the missing drive left, that is what it says.
+    assert!(matches!(undo(), Err(ExecError::NotHere { label, .. }) if label == "bak2"));
+
+    back(&f, "bak2");
+    undo().unwrap().wait().unwrap();
+    assert_eq!(f.files("bak2"), tree(&BACKUP));
+    assert_eq!(f.info(plan).status, PlanStatus::Undone);
+}
+
+#[test]
+fn a_half_written_file_is_settled_before_the_next_plan_writes() {
+    let copy = [
+        Checkpoint::Started,
+        Checkpoint::TempWritten,
+        Checkpoint::TempVerified,
+        Checkpoint::Copied,
+        Checkpoint::Publishing,
+        Checkpoint::Published,
+    ];
+    let replace = [Checkpoint::Displacing, Checkpoint::Displaced];
+    let cases = copy
+        .iter()
+        .map(|step| (step, false))
+        .chain(copy.iter().chain(&replace).map(|step| (step, true)));
+    for (&step, replaces) in cases {
+        let old: &[_] = if replaces { &[("a", "old")] } else { &[] };
+        let f = Fixture::pair(&[("a", "new version")], old);
+        let first = f.plan();
+        crash(&f, first, crash_when(step));
+        away(&f, "bak");
+        Executor::close(&f.catalog, first).unwrap();
+        assert!(f.info(first).closed);
+        back(&f, "bak");
+
+        f.write("src", "z", "another", 1_000);
+        f.scan("src");
+        let next = f.plan();
+        let others = ActionFilter::default().under("a");
+        f.plans()
+            .tick(next, &Selection::Matching(others), false)
+            .unwrap();
+        f.apply(next).unwrap();
+
+        let case = format!("{step:?}, replaces: {replaces}");
+        let mut files = f.files("bak");
+        assert_eq!(files.remove("z").as_deref(), Some("another"), "{case}");
+        let left = files.remove("a");
+        assert!(
+            left.as_deref() == Some("new version") || left.as_deref() == replaces.then_some("old"),
+            "{case}: {left:?}"
+        );
+        assert_eq!(files, BTreeMap::new(), "{case}");
+        assert_eq!(f.info(first).status, PlanStatus::Applied, "{case}");
+        let status = f.actions(first)[0].status;
+        let expected = if left.as_deref() == Some("new version") {
+            ActionStatus::Done
+        } else {
+            ActionStatus::Skipped
+        };
+        assert_eq!(status, expected, "{case}");
+    }
+}
+
+#[test]
+fn closing_a_plan_that_is_being_undone_leaves_it_to_be_undone_later() {
+    let f = Fixture::pair(&[("a", "new version")], &[("a", "old")]);
+    let plan = f.plan();
+    f.apply(plan).unwrap();
+    // The new version is away, and the old one is not back yet.
+    let run = Executor::undo(&f.catalog, plan, crash_when(Checkpoint::Displaced)).unwrap();
+    assert!(matches!(run.wait(), Err(ExecError::Panicked)));
+    assert_eq!(f.files("bak"), BTreeMap::new());
+    Executor::close(&f.catalog, plan).unwrap();
+    assert_eq!(Executor::unfinished(&f.catalog).unwrap(), []);
+    let run = Executor::undo(&f.catalog, plan, confirmed()).unwrap();
+    run.wait().unwrap();
+    assert_eq!(f.files("bak"), tree(&[("a", "old")]));
+    assert_eq!(f.info(plan).status, PlanStatus::Undone);
+}
+
+#[test]
+fn only_a_plan_that_stopped_halfway_can_be_closed() {
+    let f = Fixture::pair(&SOURCE, &BACKUP);
+    let plan = f.plan();
+    let close = |plan| Executor::close(&f.catalog, plan);
+    assert!(matches!(close(plan), Err(ExecError::NothingToDo)));
+
+    let catalog = f.catalog.clone();
+    let refused = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&refused);
+    let options = confirmed().checkpoint(move |_, step| {
+        if step == Checkpoint::Started
+            && matches!(Executor::close(&catalog, plan), Err(ExecError::Busy { .. }))
+        {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(())
+    });
+    let run = Executor::start(&f.catalog, plan, options).unwrap();
+    run.wait().unwrap();
+    assert!(refused.load(Ordering::SeqCst) > 0);
+    assert!(matches!(close(plan), Err(ExecError::NothingToDo)));
+    assert!(!f.info(plan).closed);
+}
+
+#[test]
+fn a_drive_that_goes_away_while_settling_keeps_the_action_open() {
+    let f = Fixture::pair(&[("a", "new version")], &[("a", "old")]);
+    let first = f.plan();
+    crash(&f, first, crash_when(Checkpoint::Displaced));
+    Executor::close(&f.catalog, first).unwrap();
+    let before = f.actions(first)[0].status;
+    f.write("src", "z", "another", 1_000);
+    f.scan("src");
+    let next = f.plan();
+    f.plans()
+        .tick(
+            next,
+            &Selection::Matching(ActionFilter::default().under("a")),
+            false,
+        )
+        .unwrap();
+
+    // Its empty mount point is left, where nothing seems to have been started.
+    let (root, away) = (f.root("bak"), f.root("bak-away"));
+    let options = confirmed().checkpoint(move |_, step| {
+        if step == Checkpoint::Settling {
+            fs::rename(&root, &away).unwrap();
+            fs::create_dir(&root).unwrap();
+        }
+        Ok(())
+    });
+    let run = Executor::start(&f.catalog, next, options).unwrap();
+    assert_eq!(run.wait().unwrap().stopped.len(), 1);
+    assert_eq!(f.actions(first)[0].status, before);
+    assert_eq!(f.info(first).status, PlanStatus::Applying);
+
+    fs::remove_dir(f.root("bak")).unwrap();
+    back(&f, "bak");
+    f.apply(next).unwrap();
+    assert!(f.files("bak").contains_key("a"));
+    assert_eq!(f.info(first).status, PlanStatus::Applied);
+}
+
+#[test]
+fn closing_frees_the_quarantine_of_the_drive_that_is_there() {
+    for undo in [false, true] {
+        let (f, plan) = half_applied();
+        let run = f.info(plan).run_id.unwrap();
+        let holds = |label| unfinished_run(&f.catalog, label, &run).unwrap();
+        assert_eq!(holds("bak"), Some(plan));
+        Executor::close(&f.catalog, plan).unwrap();
+        if undo {
+            let undone = Executor::undo(&f.catalog, plan, confirmed()).unwrap();
+            undone.wait().unwrap();
+        }
+        assert_eq!(holds("bak"), None);
+        assert_eq!(holds("bak2"), Some(plan));
+        for kept in quarantine_runs(&f.root("bak")).unwrap() {
+            empty_quarantine(&f.catalog, "bak", &[kept.run_id]).unwrap();
+        }
+        assert_eq!(quarantine_runs(&f.root("bak")).unwrap().len(), 0);
+    }
+}
+
+#[test]
+fn a_closed_plan_that_is_being_undone_keeps_its_quarantine() {
+    let f = Fixture::pair(&[("a", "new version")], &[("a", "old")]);
+    let plan = f.plan();
+    f.apply(plan).unwrap();
+    let run = Executor::undo(&f.catalog, plan, crash_when(Checkpoint::Displaced)).unwrap();
+    run.wait().unwrap_err();
+    Executor::close(&f.catalog, plan).unwrap();
+    let run = f.info(plan).run_id.unwrap();
+    assert_eq!(unfinished_run(&f.catalog, "bak", &run).unwrap(), Some(plan));
 }

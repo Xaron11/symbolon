@@ -12,7 +12,7 @@ use symbolon_core::plan::{PlanId, PlanInfo, Plans, Role};
 use symbolon_core::scan::{ScanEvent, ScanOptions};
 
 use super::diff::{self, Hashing, SummaryRecord};
-use super::plan::PlanRecord;
+use super::plan::{self, PlanRecord};
 use super::{follow, open_catalog, scan};
 use crate::cli::{Global, JobCommand, JobEditArgs, JobOptions};
 use crate::exit::{Exit, Refused};
@@ -42,7 +42,7 @@ pub(super) fn run(global: &Global, command: &JobCommand) -> anyhow::Result<Exit>
         JobCommand::Show { name } => show(global, &plans, &jobs.get(name)?)?,
         JobCommand::Edit(args) => print(global, &plans, &[edit(&jobs, args)?])?,
         JobCommand::Remove { name } => {
-            jobs.remove(jobs.get(name)?.id)?;
+            jobs.remove(jobs.get(name)?.id).map_err(plan::unfinished)?;
             let removed = Removed { name: name.clone() };
             output::list(global.format(), "removed", &[removed])?;
         }
@@ -78,7 +78,7 @@ fn run_job(global: &Global, jobs: &Jobs, plans: &Plans, name: &str) -> anyhow::R
         },
     );
     progress.clear();
-    let report = result?;
+    let report = result.map_err(plan::unfinished)?;
     let plan = report.plan.map(|id| plans.get(id)).transpose()?;
     let plan = plan.as_ref().map(PlanRecord::new);
     let record = RunRecord::new(&job.name, &report, plan.as_ref());

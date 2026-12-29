@@ -72,6 +72,9 @@ impl Mode {
     }
 }
 
+/// Why the actions of a closed plan were skipped.
+pub(crate) const CLOSED: &str = "the plan was closed";
+
 /// End of the name of the run that holds what undoing a plan removed.
 pub(crate) const UNDO_SUFFIX: &str = "-undo";
 
@@ -100,11 +103,12 @@ impl Journal {
         Ok(Self { conn })
     }
 
-    /// Plans that are being applied or undone, newest first.
+    /// Plans that are being applied or undone and were not closed, newest first.
     pub(crate) fn unfinished(&self) -> Result<Vec<PlanId>, PlanError> {
         self.finish()?;
         let mut stmt = self.conn.prepare(
-            "SELECT id FROM plans WHERE status IN ('applying', 'undoing') ORDER BY id DESC",
+            "SELECT id FROM plans WHERE status IN ('applying', 'undoing') AND NOT closed
+             ORDER BY id DESC",
         )?;
         let rows = stmt.query_map([], |row| row.get(0).map(PlanId))?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -248,6 +252,40 @@ impl Journal {
         Ok(())
     }
 
+    /// Gives up on finishing the plan. What was not started is skipped; an action that is halfway
+    /// keeps its status, as its files are on a drive that may not be here.
+    pub(crate) fn close(&self, plan: PlanId) -> Result<(), PlanError> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE plan_actions SET status = 'skipped', detail = ?2
+             WHERE plan_id = ?1 AND ticked = 1 AND status = 'planned'
+               AND (SELECT status FROM plans WHERE id = ?1) = 'applying'",
+            params![plan.0, CLOSED],
+        )?;
+        tx.execute("UPDATE plans SET closed = 1 WHERE id = ?1", [plan.0])?;
+        tx.commit()?;
+        self.finish()
+    }
+
+    /// Closed plans that left an action halfway in `location`, with the side that it is.
+    pub(crate) fn closed_halfway(
+        &self,
+        location: LocationId,
+    ) -> Result<Vec<(PlanId, usize)>, PlanError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT p.id, s.side_index FROM plans p JOIN plan_sides s ON s.plan_id = p.id
+             WHERE p.closed AND p.status IN ('applying', 'undoing') AND s.location_id = ?1
+               AND EXISTS (SELECT 1 FROM plan_actions a
+                   WHERE a.plan_id = p.id AND a.dst_side = s.side_index
+                     AND a.status IN ('started', 'copied', 'displacing', 'publishing'))
+             ORDER BY p.id",
+        )?;
+        let rows = stmt.query_map([location.get()], |row| {
+            Ok((PlanId(row.get(0)?), row.get(1)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The plan created these folders on the backup `side`.
     pub(crate) fn created(
         &self,
@@ -361,7 +399,8 @@ impl Journal {
     }
 
     /// The unfinished plan with files in the quarantine of `run` in `location`. The run is the
-    /// plan's own or the one that undoing it makes.
+    /// plan's own or the one that undoing it makes. A closed plan only counts while something is
+    /// open in this location, because another one may never come back.
     pub(crate) fn unfinished_run(
         &self,
         location: LocationId,
@@ -372,9 +411,22 @@ impl Journal {
         Ok(self
             .conn
             .query_row(
-                "SELECT p.id FROM plans p JOIN plan_sides s ON s.plan_id = p.id
-                 WHERE p.run_id = ?1 AND s.location_id = ?2 AND s.role = 'backup'
-                   AND p.status IN ('applying', 'undoing')",
+                &format!(
+                    "SELECT p.id FROM plans p JOIN plan_sides s ON s.plan_id = p.id
+                     WHERE p.run_id = ?1 AND s.location_id = ?2 AND s.role = 'backup'
+                       AND p.status IN ('applying', 'undoing')
+                       AND (NOT p.closed
+                         OR EXISTS (SELECT 1 FROM plan_actions
+                             WHERE plan_id = p.id AND dst_side = s.side_index
+                               AND ((p.status = 'applying' AND {})
+                                 OR (p.status = 'undoing' AND {})))
+                         OR (p.status = 'undoing' AND EXISTS (SELECT 1 FROM plan_folders
+                             WHERE plan_id = p.id AND plan_folders.side_index = s.side_index
+                               AND {})))",
+                    Mode::Apply.left(),
+                    Mode::Undo.left(),
+                    Mode::Undo.folders_left()
+                ),
                 params![run, location.get()],
                 |row| row.get(0).map(PlanId),
             )

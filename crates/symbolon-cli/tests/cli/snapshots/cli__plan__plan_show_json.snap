@@ -10,7 +10,8 @@ expression: env.ok(args)
     "finished_at": null,
     "run_id": null,
     "hash_algo": "blake3",
-    "permissions": false
+    "permissions": false,
+    "closed": false
   },
   "sides": [
     {

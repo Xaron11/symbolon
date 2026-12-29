@@ -3,12 +3,12 @@
 mod run;
 mod show;
 
-use anyhow::{Context as _, bail};
+use anyhow::{Context as _, anyhow, bail};
 use serde::Serialize;
 use symbolon_core::catalog::Catalog;
 use symbolon_core::compare::{CompareOptions, Comparison, Side};
-use symbolon_core::exec::Executor;
-use symbolon_core::job::Jobs;
+use symbolon_core::exec::{ExecError, Executor};
+use symbolon_core::job::{JobError, Jobs};
 use symbolon_core::pathkey::KeyOptions;
 use symbolon_core::plan::{
     ActionFilter, ActionKind, PlanError, PlanId, PlanInfo, PlanOptions, PlanSide, PlanStatus,
@@ -18,7 +18,7 @@ use symbolon_core::query::Page;
 
 use super::{diff, follow, open_catalog};
 use crate::cli::{Global, PlanCommand, PlanCreateArgs, TickArgs, Which};
-use crate::exit::Exit;
+use crate::exit::{Exit, Refused};
 use crate::interrupt;
 use crate::output::{self, Record};
 
@@ -51,6 +51,19 @@ pub(super) fn run(global: &Global, command: &PlanCommand) -> anyhow::Result<Exit
         PlanCommand::Undo { plan, yes } => {
             let info = plans.get(newest_started(&catalog, &plans, plan)?)?;
             run::undo(global, &catalog, &plans, &info, *yes)
+        }
+        PlanCommand::Close { plan } => {
+            let id = newest_started(&catalog, &plans, plan)?;
+            Executor::close(&catalog, id).map_err(|error| match error {
+                ExecError::NothingToDo => anyhow!("plan {id} did not stop halfway"),
+                error => error.into(),
+            })?;
+            if !global.quiet {
+                eprintln!(
+                    "plan {id} closed; `symbolon plan undo {id}` can still take back what it did"
+                );
+            }
+            Ok(Exit::Success)
         }
         PlanCommand::Discard { plan } => {
             let id = newest(&catalog, &plans, plan)?;
@@ -101,7 +114,9 @@ fn newest_started(catalog: &Catalog, plans: &Plans, text: &str) -> anyhow::Resul
         match (started, result.next) {
             (Some(plan), _) => return Ok(plan.id),
             (None, Some(cursor)) => page = Page::after(cursor, 100),
-            (None, None) => bail!("{text:?} has no plan to undo"),
+            (None, None) => {
+                bail!("{text:?} has no plan that was started, so there is none to undo or close")
+            }
         }
     }
 }
@@ -217,6 +232,19 @@ const fn kind_name(kind: ActionKind) -> &'static str {
     }
 }
 
+/// What to do about a plan of a saved comparison that keeps it from being run or removed.
+pub(super) fn unfinished(error: JobError) -> anyhow::Error {
+    match error {
+        JobError::UnfinishedPlan { name, plan } => Refused(format!(
+            "plan {plan} of {name:?} is not finished; finish it with \
+             `symbolon plan apply {plan} --apply`, take it back with `symbolon plan undo {plan}`, \
+             or give up on the rest with `symbolon plan close {plan}`"
+        ))
+        .into(),
+        error => error.into(),
+    }
+}
+
 /// Whether applying the kind copies a file's content.
 const fn copies(kind: ActionKind) -> bool {
     matches!(kind, ActionKind::Copy | ActionKind::Replace)
@@ -249,6 +277,8 @@ pub(super) struct PlanRecord {
     problems: u64,
     /// The saved comparison whose run made it.
     job: Option<String>,
+    /// It was given up on before it was finished.
+    closed: bool,
 }
 
 impl PlanRecord {
@@ -269,6 +299,7 @@ impl PlanRecord {
             copy_bytes: 0,
             problems: 0,
             job: info.job.as_ref().map(|(_, name)| name.clone()),
+            closed: info.closed,
         };
         for total in &info.totals {
             record.actions += total.totals.actions;
@@ -297,6 +328,7 @@ impl Record for PlanRecord {
         "copy_bytes",
         "problems",
         "job",
+        "closed",
     ];
     const HEADERS: &'static [&'static str] = &[
         "PLAN", "STATUS", "CREATED", "SOURCE", "BACKUPS", "CHANGES", "TICKED", "TO COPY",
@@ -306,7 +338,11 @@ impl Record for PlanRecord {
     fn cells(&self) -> Vec<String> {
         vec![
             self.id.to_string(),
-            self.status.to_owned(),
+            if self.closed {
+                format!("{} (closed)", self.status)
+            } else {
+                self.status.to_owned()
+            },
             self.created_at.clone(),
             self.source.clone(),
             self.backups.clone(),
@@ -353,6 +389,7 @@ mod tests {
             copy_bytes: 0,
             problems: 0,
             job: None,
+            closed: false,
         });
         output::assert_fields(&TickRecord {
             plan: 0,

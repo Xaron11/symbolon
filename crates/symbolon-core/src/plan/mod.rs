@@ -266,6 +266,15 @@ impl ActionStatus {
         Self::Displacing,
         Self::Publishing,
     ];
+
+    /// Started and not finished: something of it may be on the disk.
+    #[cfg(feature = "exec")]
+    pub(crate) const HALFWAY: [Self; 4] = [
+        Self::Started,
+        Self::Copied,
+        Self::Displacing,
+        Self::Publishing,
+    ];
 }
 
 /// What to know about an [`Action`]: why it is unticked, or what the problem is.

@@ -1,6 +1,10 @@
 //! `symbolon job`.
 
+use std::sync::{Mutex, mpsc};
+
 use serde_json::{Value, json};
+use symbolon_core::exec::{Checkpoint, ExecOptions, Executor, Fault};
+use symbolon_core::plan::PlanId;
 
 use crate::common::{Env, settings};
 
@@ -380,7 +384,11 @@ fn a_name_without_a_plan_is_an_error() {
     env.ok(&["job", "run", "images"]);
     let run = env.run(&["plan", "undo", "images", "--yes"]);
     assert_eq!(run.code, 3);
-    assert!(run.stderr.contains("no plan to undo"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("no plan that was started"),
+        "{}",
+        run.stderr
+    );
 }
 
 #[test]
@@ -393,4 +401,57 @@ fn an_untick_stays_over_runs_until_the_file_changes() {
     assert_eq!(ticked(&env), 2);
     env.tree("disk1", &[("a.jpg", "photo a, edited")]);
     assert_eq!(ticked(&env), 4);
+}
+
+#[test]
+fn a_saved_comparison_runs_again_after_closing_its_plan() {
+    let env = images();
+    env.ok(&["job", "run", "images"]);
+    // The program dies while it writes to disk3, once disk2 has a file.
+    let (copied, wait) = mpsc::channel();
+    let wait = Mutex::new(wait);
+    let options = ExecOptions::default()
+        .confirmed("disk2")
+        .confirmed("disk3")
+        .checkpoint(move |label, step| {
+            if label == "disk2" && step == Checkpoint::Published {
+                copied.send(()).ok();
+            }
+            if label == "disk3" && step == Checkpoint::TempVerified {
+                wait.lock().unwrap().recv().unwrap();
+                return Err(Fault::Crash);
+            }
+            Ok(())
+        });
+    let run = Executor::start(&env.open_catalog(), PlanId::from_i64(1), options).unwrap();
+    run.wait().unwrap_err();
+    for args in [&["job", "run", "images"][..], &["job", "remove", "images"]] {
+        let run = env.run(args);
+        assert_eq!(run.code, 4, "{}", run.stderr);
+        assert!(
+            run.stderr.contains("`symbolon plan close 1`"),
+            "{}",
+            run.stderr
+        );
+    }
+    std::fs::rename(env.path("disk3"), env.path("drawer")).unwrap();
+    assert_eq!(env.run(&["plan", "undo", "images", "--yes"]).code, 4);
+
+    let run = env.run(&["plan", "close", "images"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let plans: Value = serde_json::from_str(&env.ok(&["plan", "list", "--json"])).unwrap();
+    assert_eq!(plans["plans"][0]["closed"], true);
+    assert_eq!(env.run(&["job", "run", "images"]).code, 0);
+    assert!(env.ok(&["plan", "list"]).contains("(closed)"));
+
+    // The drive that is there can be undone, and it says what is left out.
+    let run = env.run(&["plan", "undo", "images", "--yes"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stderr.contains("disk3"), "{}", run.stderr);
+    let left: Vec<_> = std::fs::read_dir(env.path("disk2"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .filter(|name| name != ".symbolon")
+        .collect();
+    assert_eq!(left, ["old.jpg"]);
 }

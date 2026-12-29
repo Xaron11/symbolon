@@ -188,7 +188,7 @@ pub(super) fn undo(
 }
 
 /// A line for each backup with something in `left`, which `describe` puts into words. Fails if one
-/// of them is not connected.
+/// of them is not connected, unless the plan was closed and another one is.
 fn backups(
     global: &Global,
     catalog: &Catalog,
@@ -197,6 +197,7 @@ fn backups(
     describe: impl Fn(&PlanTotals) -> String,
 ) -> anyhow::Result<Vec<String>> {
     let mut lines = Vec::new();
+    let mut missing = Vec::new();
     for (index, side) in info.sides.iter().enumerate() {
         let changes: Vec<_> = left
             .iter()
@@ -204,13 +205,30 @@ fn backups(
             .map(&describe)
             .collect();
         if !changes.is_empty() {
-            let root = quarantine::root(catalog, &side.label, global.quiet)?;
+            let root = match quarantine::root(catalog, &side.label, global.quiet) {
+                // A closed plan goes on where it can.
+                Err(error) if info.closed && error.is::<Refused>() => {
+                    missing.push((side.label.as_str(), error));
+                    continue;
+                }
+                root => root?,
+            };
             lines.push(format!(
                 "  {} at {}: {}",
                 output::printable(&side_name(side)),
                 follow::shown(&root),
                 changes.join(", ")
             ));
+        }
+    }
+    if lines.is_empty()
+        && let Some((_, error)) = missing.pop()
+    {
+        return Err(error);
+    }
+    if !global.quiet {
+        for (label, _) in missing {
+            eprintln!("{label} is not connected and is left out");
         }
     }
     Ok(lines)
