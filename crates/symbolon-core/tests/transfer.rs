@@ -658,6 +658,7 @@ fn exports_from_schema_v3_import_with_unknown_targets() {
         .execute_batch(&format!(
             "{}; ALTER TABLE entries DROP COLUMN link_target;
              DROP TABLE plan_folders; DROP TABLE plan_actions; DROP TABLE plan_sides; DROP TABLE plans;
+             DROP TABLE job_choices; DROP TABLE job_sides; DROP TABLE jobs;
              ALTER TABLE locations DROP COLUMN marker; PRAGMA user_version = 3;",
             as_symlink("NULL")
         ))
@@ -688,5 +689,29 @@ fn catalogs_exports_and_locks_are_private() {
     assert_eq!(mode(&locks), 0o700);
     for lock in fs::read_dir(&locks).unwrap() {
         assert_eq!(mode(&lock.unwrap().path()), 0o600);
+    }
+}
+
+#[test]
+fn exports_leave_out_saved_comparisons() {
+    let m = Machine::new();
+    m.location("photos", FILES);
+    Connection::open(m.catalog.path())
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO jobs (id, name, created_at, new_files, changed, extra, permissions, nfc, case_insensitive, ignore_patterns)
+                 VALUES (1, 'images', 0, 'ticked', 'ticked', 'unticked', 0, 0, 0, '');
+             INSERT INTO job_sides (job_id, side_index, location_id, label, subpath, role)
+                 SELECT 1, 0, id, label, '', 'source' FROM locations;
+             INSERT INTO job_choices (job_id, kind, dst_location_id, dst_path_raw, ticked)
+                 SELECT 1, 'copy', id, CAST('a.jpg' AS BLOB), 0 FROM locations;",
+        )
+        .unwrap();
+    let exported = Connection::open(m.export("photos")).unwrap();
+    for table in ["jobs", "job_sides", "job_choices"] {
+        let rows: i64 = exported
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "{table}");
     }
 }

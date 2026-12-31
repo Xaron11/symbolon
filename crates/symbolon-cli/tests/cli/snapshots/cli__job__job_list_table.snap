@@ -1,0 +1,7 @@
+---
+source: crates/symbolon-cli/tests/cli/job.rs
+expression: "env.ok(&[\"job\", \"list\"])"
+---
+NAME  SOURCE  BACKUPS  ONLY COMPARED  LAST RUN
+albums  -  -  disk1, disk2  never
+images  disk1  disk2:copy, disk3  -  never

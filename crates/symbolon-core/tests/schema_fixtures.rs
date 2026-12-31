@@ -85,6 +85,19 @@ fn every_fixture_opens_and_keeps_its_data() {
             assert_eq!(folders, 1, "v{version} lost a plan's folder");
         }
 
+        if version >= 7 {
+            let saved: (i64, i64, i64, i64) = conn
+                .query_row(
+                    "SELECT (SELECT count(*) FROM jobs), (SELECT count(*) FROM job_sides),
+                            (SELECT count(*) FROM job_choices),
+                            (SELECT count(*) FROM plans WHERE job_id = 1)",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(saved, (1, 2, 1, 1), "v{version} lost a saved comparison");
+        }
+
         let backup = dir.path().join(format!("catalog.db.v{version}.bak"));
         assert_eq!(
             backup.exists(),
@@ -243,6 +256,13 @@ fn write_fixture() {
          INSERT INTO plan_actions (plan_id, seq, kind, ticked, dst_side, dst_path_raw, old_size)
              VALUES (1, 0, 'quarantine', 0, 0, CAST('2024/a.jpg' AS BLOB), 1024);
          INSERT INTO plan_folders (plan_id, side_index, path_raw) VALUES (1, 0, CAST('2024' AS BLOB));
+         INSERT INTO jobs (id, name, created_at, new_files, changed, extra, permissions, nfc, case_insensitive, ignore_patterns, last_run_at, last_outcome)
+             VALUES (1, 'images', 1795000000000, 'ticked', 'ticked', 'unticked', 0, 0, 0, '*.tmp', 1795000000000, 'planned');
+         INSERT INTO job_sides (job_id, side_index, location_id, label, subpath, role)
+             VALUES (1, 0, NULL, 'gone', '', 'source'), (1, 1, 1, 'fixture', '2024', 'backup');
+         INSERT INTO job_choices (job_id, kind, dst_location_id, dst_path_raw, old_size, ticked)
+             VALUES (1, 'quarantine', 1, CAST('2024/a.jpg' AS BLOB), 1024, 1);
+         UPDATE plans SET job_id = 1;
          PRAGMA journal_mode = DELETE;
          VACUUM;",
     )

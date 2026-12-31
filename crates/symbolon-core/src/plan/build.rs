@@ -221,17 +221,12 @@ impl Plans {
                 ignored,
             });
         }
-        for (i, a) in sides.iter().enumerate() {
-            for b in sides.iter().skip(i + 1) {
-                if let (Some(x), Some(y)) = (&a.dir, &b.dir)
-                    && (x.starts_with(y) || y.starts_with(x))
-                {
-                    return Err(PlanError::Roles(format!(
-                        "{} and {} overlap",
-                        a.name, b.name
-                    )));
-                }
-            }
+        let dirs: Vec<_> = sides
+            .iter()
+            .filter_map(|side| Some((side.name.clone(), side.dir.clone()?)))
+            .collect();
+        if let Some((a, b)) = overlapping(&dirs) {
+            return Err(PlanError::Roles(format!("{a} and {b} overlap")));
         }
         Ok(sides)
     }
@@ -337,6 +332,17 @@ impl Plans {
         }
         Ok(unread)
     }
+}
+
+/// The names of the first two directories of which one contains the other.
+pub(crate) fn overlapping(dirs: &[(String, PathBuf)]) -> Option<(&str, &str)> {
+    dirs.iter().enumerate().find_map(|(i, (a, x))| {
+        let (b, _) = dirs
+            .iter()
+            .skip(i + 1)
+            .find(|(_, y)| x.starts_with(y) || y.starts_with(x))?;
+        Some((a.as_str(), b.as_str()))
+    })
 }
 
 /// Raw relative paths of folders by their normalized key.
@@ -900,7 +906,10 @@ fn insert_plan(
     sides: &[PlannedSide],
 ) -> Result<PlanId, PlanError> {
     tx.execute(
-        "INSERT INTO plans (created_at, status, hash_algo, permissions) VALUES (?1, 'draft', ?2, ?3)",
+        "INSERT INTO plans (id, created_at, status, hash_algo, permissions)
+         VALUES (1 + max(coalesce((SELECT max(id) FROM plans), 0),
+                     coalesce((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'last_plan'), 0)),
+             ?1, 'draft', ?2, ?3)",
         params![now_ms(), algo.name(), permissions],
     )?;
     let id = PlanId::from_i64(tx.last_insert_rowid());

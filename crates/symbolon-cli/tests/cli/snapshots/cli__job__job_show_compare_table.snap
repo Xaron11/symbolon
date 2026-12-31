@@ -1,0 +1,12 @@
+---
+source: crates/symbolon-cli/tests/cli/job.rs
+expression: "env.ok(&[\"job\", \"show\", \"albums\"])"
+---
+SETTING  VALUE
+name  albums
+compare  disk1
+compare  disk2
+ignore letter case  no
+ignore Unicode form  no
+fast  off
+last run  never

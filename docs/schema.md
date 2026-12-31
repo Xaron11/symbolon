@@ -1,6 +1,6 @@
 # Catalog schema
 
-The catalog is one SQLite database. Its schema is a public contract: the CLI, the app, `.symbolon` exports and third-party tools read it. This page describes the current version (**v6**) and the rules for changing it. The DDL lives in `crates/symbolon-core/src/catalog/schema.rs`.
+The catalog is one SQLite database. Its schema is a public contract: the CLI, the app, `.symbolon` exports and third-party tools read it. This page describes the current version (**v7**) and the rules for changing it. The DDL lives in `crates/symbolon-core/src/catalog/schema.rs`.
 
 ## Versioning policy
 
@@ -19,11 +19,11 @@ The catalog is one SQLite database. Its schema is a public contract: the CLI, th
 - Digests are raw bytes. The algorithm is a property of the location, not of each digest: every digest of a location uses `locations.hash_algo`.
 - Enumerations are lowercase text with a `CHECK` constraint.
 
-## Tables (v5)
+## Tables (v7)
 
 ### `meta`
 
-Key/value facts about the file: `kind` (`catalog` or `export`), `created_at`, `created_by` (app version). Exports add `exported_at`, `exported_by`, and the exported location's `label`, `hash_algo`, `path_encoding` and `fingerprint` (when known).
+Key/value facts about the file: `kind` (`catalog` or `export`), `created_at`, `created_by` (app version), and `last_plan`, the highest number of a deleted plan, which no later plan gets. Exports add `exported_at`, `exported_by`, and the exported location's `label`, `hash_algo`, `path_encoding` and `fingerprint` (when known).
 
 ### `locations`
 
@@ -83,7 +83,7 @@ Per-entry problems found during a scan (permission denied, vanished, changed whi
 
 ### `plans` (v5)
 
-One row per plan ([ADR-0028](adr/0028-safe-writes.md)): `created_at`, `status`, `run_id`, `finished_at` and `hash_algo`, the algorithm of the plan's digests. `status` is `draft`, `applying`, `applied`, `undoing`, `undone` or `discarded`; only a `draft` can be edited. `run_id` names the plan's folder in the quarantine of each backup and is NULL until the plan is applied. A discarded plan has no actions. `permissions` (v6) is 1 if copies get the permissions of the source file. Exports contain no plans.
+One row per plan ([ADR-0028](adr/0028-safe-writes.md)): `created_at`, `status`, `run_id`, `finished_at` and `hash_algo`, the algorithm of the plan's digests. `status` is `draft`, `applying`, `applied`, `undoing`, `undone` or `discarded`; only a `draft` can be edited. `run_id` names the plan's folder in the quarantine of each backup and is NULL until the plan is applied. A discarded plan has no actions. `permissions` (v6) is 1 if copies get the permissions of the source file. `job_id` (v7) is the saved comparison that made the plan, NULL for other plans and once that comparison is deleted. `closed` (v7) is 1 if the plan was ended before it was finished. Exports contain no plans.
 
 ### `plan_sides` (v5)
 
@@ -98,6 +98,7 @@ One row per change, in the order of `seq`. These rows are also the journal: each
 | `plan_id`, `seq`                                                     | Unique together; cascades on delete.                                                                                    |
 | `kind`                                                               | `mkdir`, `copy`, `replace`, `move`, `quarantine` or `problem`.                                                          |
 | `ticked`                                                             | Whether applying the plan includes the action. Always 0 for `problem`.                                                  |
+| `proposed`                                                           | The tick the planner chose (v7); NULL if it was not kept.                                                               |
 | `note`                                                               | Why it is unticked, or what the problem is; NULL otherwise.                                                             |
 | `src_side`, `src_path_raw`, `src_size`, `src_mtime_ns`, `src_digest` | The file to copy, as the catalog knew it. For `move`, the file's current path in the backup. NULL when nothing is read. |
 | `dst_side`, `dst_path_raw`                                           | The path in the backup that changes.                                                                                    |
@@ -112,6 +113,18 @@ Paths are relative to the location's root, not to the side's `subpath_raw`. Inde
 ### `plan_folders` (v6)
 
 Folders that applying a plan created in a backup: `plan_id`, `side_index` and `path_raw`, relative to the location's root; together they are the primary key. Undoing the plan removes the empty ones and deletes every row it dealt with.
+
+### `jobs` (v7)
+
+One row per saved comparison ([ADR-0029](adr/0029-saved-comparisons.md)): `name` (unique), `created_at` and its settings. `new_files`, `changed` and `extra` say what a plan does with each group of differences: `ticked`, `unticked` or `omit`. `permissions`, `nfc` and `case_insensitive` are 0 or 1. `fast_ms` is the tolerance of the fast mode, NULL when it is off, and `ignore_patterns` has one pattern per line. `last_run_at`, `last_outcome` (`planned`, `up_to_date`, `compared`, `stopped`, `interrupted` or `failed`) and `last_detail` describe the last run. Exports contain no saved comparisons.
+
+### `job_sides` (v7)
+
+The sides of a saved comparison, in order. The primary key is `job_id` and `side_index`. `role` is `source`, `backup`, `compare` or `sync`, and `subpath` is a path key. `label` stays readable after the location is removed, which sets `location_id` to NULL.
+
+### `job_choices` (v7)
+
+Ticks that the user changed in a plan of a saved comparison. They apply to the same change in its next plan: `kind`, the source file (`src_location_id`, `src_path_raw`, `src_size`, `src_mtime_ns`), the path in the backup (`dst_location_id`, `dst_path_raw`) and the file that was there (`old_size`, `old_mtime_ns`). `ticked` is the choice. Index: `(job_id, dst_location_id, dst_path_raw)`.
 
 ## `.symbolon` export files
 

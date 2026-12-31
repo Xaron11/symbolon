@@ -1,0 +1,19 @@
+---
+source: crates/symbolon-cli/tests/cli/job.rs
+expression: "env.ok(&[\"job\", \"show\", \"images\"])"
+---
+SETTING  VALUE
+name  images
+source  disk1
+backup  disk2:copy
+backup  disk3
+new files  ticked
+changed files  ticked
+files only in a backup  omit
+copy permissions  yes
+ignore letter case  no
+ignore Unicode form  no
+fast  2s
+ignore  *.tmp
+ignore  cache/
+last run  never

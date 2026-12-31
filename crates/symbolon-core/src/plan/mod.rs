@@ -24,9 +24,11 @@ use crate::catalog::{
 };
 use crate::compare::CompareError;
 use crate::hash::{Digest, HashAlgo};
+use crate::job::JobId;
 use crate::pathkey::{PathEncoding, RelPath, raw_from_escaped};
 use crate::query::{Cursor, Page, PageOf, next_cursor};
 
+pub(crate) use self::build::overlapping;
 pub use self::build::{PlanOptions, PlanRows, Tick};
 
 /// Errors from making, reading or editing plans.
@@ -146,6 +148,10 @@ macro_rules! names {
         }
     };
 }
+
+pub(crate) use names;
+
+names!(Tick, "tick", Ticked => "ticked", Unticked => "unticked", Omit => "omit");
 
 /// What a side of a plan is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -858,6 +864,24 @@ impl Plans {
         })
         .collect()
     }
+}
+
+/// Deletes the drafts of a saved comparison. The highest number is remembered, so no later plan
+/// gets one that someone may be about to approve.
+pub(crate) fn delete_drafts(tx: &Transaction<'_>, job: JobId) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO meta (key, value)
+         SELECT 'last_plan', max(id) FROM plans WHERE job_id = ?1 AND status = 'draft'
+         HAVING max(id) IS NOT NULL
+         ON CONFLICT (key) DO UPDATE
+             SET value = max(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))",
+        [job.get()],
+    )?;
+    tx.execute(
+        "DELETE FROM plans WHERE job_id = ?1 AND status = 'draft'",
+        [job.get()],
+    )?;
+    Ok(())
 }
 
 /// What is needed to read a plan's actions besides their rows.

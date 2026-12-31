@@ -251,10 +251,18 @@ impl Catalog {
     ///
     /// [`CatalogError::LocationNotFound`], or a database error.
     pub fn remove_location(&self, label: &str) -> Result<(), CatalogError> {
-        let conn = self.connect()?;
-        if conn.execute("DELETE FROM locations WHERE label = ?1", [label])? == 0 {
+        let mut conn = self.connect()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Saved comparisons outlive their locations and show the last label.
+        tx.execute(
+            "UPDATE job_sides SET label = ?1
+             WHERE location_id = (SELECT id FROM locations WHERE label = ?1)",
+            [label],
+        )?;
+        if tx.execute("DELETE FROM locations WHERE label = ?1", [label])? == 0 {
             return Err(CatalogError::LocationNotFound(label.to_owned()));
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -476,7 +484,7 @@ fn back_up(path: &Path, version: u32) -> Result<(), CatalogError> {
     }
 }
 
-fn validate_label(label: &str) -> Result<(), CatalogError> {
+pub(crate) fn validate_label(label: &str) -> Result<(), CatalogError> {
     let valid = !label.is_empty()
         && label.chars().count() <= MAX_LABEL_CHARS
         && label.trim() == label
