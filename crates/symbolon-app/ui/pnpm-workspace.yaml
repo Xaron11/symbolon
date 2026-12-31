@@ -3,10 +3,11 @@ allowBuilds:
   esbuild: true
 minimumReleaseAgeExclude:
   - '@lucide/svelte@1.81.0'
-# style-dictionary's glob 13 and its minimatch 10 have advisories (GHSA-3g3m-2fjr-6pw4,
-# minimatch < 11.0.1); glob 14 keeps the API it uses. Drop once style-dictionary moves to glob 14.
+# style-dictionary's glob 13 and its minimatch 10 have advisories, and so do glob 14 and early
+# releases of 15 (GHSA-ph72-6qx5-m2gq, GHSA-w4g8-mp59-hhc3). glob 15 keeps the API it uses. Drop
+# once style-dictionary moves to glob 15.
 overrides:
-  '@bundled-es-modules/glob>glob': ^14.0.6
+  '@bundled-es-modules/glob>glob': ^15.0.14
   # postcss-html's htmlparser2 9 needs domutils 3, which has advisories fixed in 4.1.0. Drop once
   # postcss-html moves to htmlparser2 12.
   'postcss-html>htmlparser2': ^12.0.0
