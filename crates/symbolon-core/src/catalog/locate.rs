@@ -197,7 +197,7 @@ impl Catalog {
         Ok(Whereabouts::Here(root.to_path_buf()))
     }
 
-    fn has_entries(&self, location: &Location) -> Result<bool, CatalogError> {
+    pub(crate) fn has_entries(&self, location: &Location) -> Result<bool, CatalogError> {
         Ok(self.connect_read_only()?.query_row(
             "SELECT EXISTS (SELECT 1 FROM entries WHERE location_id = ?1)",
             params![location.id.get()],
