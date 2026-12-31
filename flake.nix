@@ -300,7 +300,7 @@
                 inherit src;
                 sourceRoot = "${src.name}/${uiRoot}";
                 fetcherVersion = 5;
-                hash = "sha256-v1pzWU2UZ01I0ZhiqSM6voIhtWL5M9txpxK3AXRRj2I=";
+                hash = "sha256-nWXalIjtkYkI8fynKVKdOuttVGSHG2hnZqjW0xbgVxs=";
               };
               nativeBuildInputs = appArgs.nativeBuildInputs ++ [
                 pkgs.nodejs_24
