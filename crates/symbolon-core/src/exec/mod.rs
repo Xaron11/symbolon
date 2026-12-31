@@ -340,9 +340,7 @@ fn launch(
 
     if mode == Mode::Apply {
         for place in backups.iter_mut().flatten() {
-            place.location = catalog.location(&place.location.label)?;
-            marker::ensure_marker(catalog, &place.location, &place.root)?;
-            place.location = catalog.location(&place.location.label)?;
+            place.location = marker::ensure_marker(catalog, &place.location.label, &place.root)?;
         }
     }
     let id = journal

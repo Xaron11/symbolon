@@ -27,6 +27,11 @@ const DIR: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC);
 
+const FILE: OFlags = OFlags::RDONLY
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::CLOEXEC);
+
 /// Opens the file `rel` for reading. It is opened non-blocking, so a FIFO swapped in cannot
 /// stall the caller.
 pub(crate) fn open(root: &Path, rel: &Path) -> io::Result<File> {
@@ -35,8 +40,7 @@ pub(crate) fn open(root: &Path, rel: &Path) -> io::Result<File> {
     while let Some(component) = names.next() {
         let name = normal(component)?;
         if names.peek().is_none() {
-            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-            return Ok(File::from(openat(&dir, name, flags, Mode::empty())?));
+            return Ok(File::from(openat(&dir, name, FILE, Mode::empty())?));
         }
         dir = openat(&dir, name, DIR | OFlags::NOFOLLOW, Mode::empty())?;
     }
@@ -91,6 +95,24 @@ impl Dir {
             };
         }
         Ok(Self { fd })
+    }
+
+    /// Opens the directory `name` in this one; with `create`, it is created if it is missing.
+    pub(crate) fn child(&self, name: &OsStr, create: bool) -> io::Result<Self> {
+        if create {
+            match mkdirat(&self.fd, name, Mode::from_raw_mode(0o777)) {
+                Ok(()) => self.sync()?,
+                Err(Errno::EXIST) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let fd = openat(&self.fd, name, DIR | OFlags::NOFOLLOW, Mode::empty())?;
+        Ok(Self { fd })
+    }
+
+    /// Opens the file `name` for reading, like [`open`].
+    pub(crate) fn read(&self, name: &OsStr) -> io::Result<File> {
+        Ok(File::from(openat(&self.fd, name, FILE, Mode::empty())?))
     }
 
     /// Creates the file `name` for writing and reading back; fails if anything has the name. Only

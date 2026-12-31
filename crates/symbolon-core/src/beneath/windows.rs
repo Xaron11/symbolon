@@ -29,18 +29,22 @@ pub(crate) fn open(root: &Path, rel: &Path) -> io::Result<File> {
     while let Some(component) = names.next() {
         path.push(normal(component)?);
         if names.peek().is_none() {
-            let file = OpenOptions::new()
-                .read(true)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(&path)?;
-            if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                return Err(not_followed());
-            }
-            return Ok(file);
+            return open_file(&path);
         }
         held.push(hold(&path)?);
     }
     Err(not_followed())
+}
+
+fn open_file(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(not_followed());
+    }
+    Ok(file)
 }
 
 fn normal(component: Component<'_>) -> io::Result<&OsStr> {
@@ -112,6 +116,24 @@ impl Dir {
             held.push(handle);
         }
         Ok(Self { path, _held: held })
+    }
+
+    /// Opens the directory `name` in this one; with `create`, it is created if it is missing.
+    pub(crate) fn child(&self, name: &OsStr, create: bool) -> io::Result<Self> {
+        let path = self.path.join(name);
+        if create {
+            match std::fs::create_dir(&path) {
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+                _ => {}
+            }
+        }
+        let held = vec![hold(&path)?];
+        Ok(Self { path, _held: held })
+    }
+
+    /// Opens the file `name` for reading, like [`open`].
+    pub(crate) fn read(&self, name: &OsStr) -> io::Result<File> {
+        open_file(&self.path.join(name))
     }
 
     /// Creates the file `name` for writing and reading back; fails if anything has the name.

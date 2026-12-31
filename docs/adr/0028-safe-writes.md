@@ -19,7 +19,7 @@ The people it is for keep backups on local drives, pendrives and Samba shares. S
 
 ### Recognizing a location
 
-4. **Location ID.** Applying a plan writes `.symbolon/location.json`, holding a random ID, into the root of each backup, and records the ID in the catalog. A location without a fingerprint is at its root only if the recorded ID is there. The first time, the user confirms that the folder is the right one.
+4. **Location ID.** Applying a plan writes `.symbolon/location.json`, holding a random ID, into the root of each backup, and records the ID in the catalog. A location without a fingerprint is at its root only if the recorded ID is there. The first time, the user confirms that the folder is the right one. Right before the ID is written, the folder is opened and checked again, so an empty mount point that a drive just left behind gets none. A recorded ID that is missing is only written again where the fingerprint shows that it is the right drive.
 5. **An empty root is suspicious.** If a location has neither a fingerprint nor an ID, its root is empty and its last scan found entries, it counts as not mounted. Scans refuse it unless told to accept it.
 6. **Reserved names.** Scans skip `.symbolon/` in the location root, and files starting with `.symbolon-tmp-` anywhere.
 
