@@ -4,6 +4,7 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail loudly by design")]
 
 use std::path::{Path, PathBuf};
+use std::sync::Barrier;
 
 use rusqlite::Connection;
 use symbolon_core::catalog::{Catalog, SCHEMA_VERSION};
@@ -90,6 +91,124 @@ fn every_fixture_opens_and_keeps_its_data() {
             version < SCHEMA_VERSION,
             "v{version} backup"
         );
+    }
+}
+
+/// A copy of the newest fixture that still needs a migration, and its version.
+fn old_catalog(dir: &Path) -> (PathBuf, u32) {
+    let version = SCHEMA_VERSION - 1;
+    let path = dir.join("catalog.db");
+    std::fs::copy(fixtures_dir().join(format!("v{version}.sqlite")), &path).unwrap();
+    (path, version)
+}
+
+fn user_version(path: &Path) -> u32 {
+    Connection::open(path)
+        .unwrap()
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap()
+}
+
+fn file_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| !name.ends_with("-wal") && !name.ends_with("-shm"))
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+#[test]
+fn a_restored_backup_is_upgraded_again_and_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, version) = old_catalog(dir.path());
+    Catalog::open(&path).unwrap();
+    let backup = dir.path().join(format!("catalog.db.v{version}.bak"));
+    let saved = std::fs::read(&backup).unwrap();
+
+    for _ in 0..2 {
+        std::fs::copy(&backup, &path).unwrap();
+        let catalog = Catalog::open(&path).unwrap();
+        catalog.location("fixture").unwrap();
+        assert_eq!(user_version(&path), SCHEMA_VERSION);
+    }
+
+    assert_eq!(std::fs::read(&backup).unwrap(), saved);
+    assert_eq!(
+        file_names(dir.path()),
+        [
+            "catalog.db".to_owned(),
+            format!("catalog.db.v{version}.2.bak"),
+            format!("catalog.db.v{version}.3.bak"),
+            format!("catalog.db.v{version}.bak"),
+        ]
+    );
+}
+
+#[test]
+fn leftovers_of_an_interrupted_backup_do_not_block_the_upgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, version) = old_catalog(dir.path());
+    let partial = dir.path().join(format!("catalog.db.v{version}.bak"));
+    std::fs::write(&partial, b"cut short").unwrap();
+    std::fs::write(
+        dir.path().join(format!("catalog.db.v{version}.bak.tmp")),
+        b"cut short",
+    )
+    .unwrap();
+
+    Catalog::open(&path).unwrap();
+
+    assert_eq!(user_version(&path), SCHEMA_VERSION);
+    assert_eq!(std::fs::read(&partial).unwrap(), b"cut short");
+    let backup = dir.path().join(format!("catalog.db.v{version}.2.bak"));
+    assert_eq!(user_version(&backup), version);
+    assert_eq!(
+        file_names(dir.path()),
+        [
+            "catalog.db".to_owned(),
+            format!("catalog.db.v{version}.2.bak"),
+            format!("catalog.db.v{version}.bak"),
+        ]
+    );
+}
+
+/// Opens `path` from several threads at once. Each has its own connection, which SQLite locks
+/// against the others as if they were processes.
+fn open_at_once(path: &Path) {
+    let barrier = Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                barrier.wait();
+                Catalog::open(path).unwrap();
+            });
+        }
+    });
+}
+
+#[test]
+fn an_old_catalog_opened_several_times_at_once_is_upgraded_once() {
+    for _ in 0..10 {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, version) = old_catalog(dir.path());
+        open_at_once(&path);
+        assert_eq!(user_version(&path), SCHEMA_VERSION);
+        let backup = format!("catalog.db.v{version}.bak");
+        assert_eq!(user_version(&dir.path().join(&backup)), version);
+        assert_eq!(file_names(dir.path()), ["catalog.db".to_owned(), backup]);
+    }
+}
+
+#[test]
+fn a_new_catalog_can_be_created_several_times_at_once() {
+    for _ in 0..10 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("catalog.db");
+        open_at_once(&path);
+        assert_eq!(user_version(&path), SCHEMA_VERSION);
+        assert_eq!(file_names(dir.path()), ["catalog.db"]);
     }
 }
 

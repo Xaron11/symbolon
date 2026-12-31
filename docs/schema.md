@@ -5,8 +5,8 @@ The catalog is one SQLite database. Its schema is a public contract: the CLI, th
 ## Versioning policy
 
 - `PRAGMA user_version` holds the schema version (`SCHEMA_VERSION` in code). `PRAGMA application_id = 0x53594D42` (ASCII `SYMB`) identifies Symbolon files ([ADR-0005](adr/0005-export-format-and-import-conflicts.md)).
-- Migrations are forward-only and numbered; each runs in one `BEGIN IMMEDIATE` transaction, so two processes opening the same old catalog cannot both migrate it.
-- Before migrating an existing catalog, Symbolon writes a copy next to it: `<file>.v<old version>.bak` (`VACUUM INTO`).
+- Migrations are forward-only and numbered. The backup and all missing migrations run under one `BEGIN IMMEDIATE` transaction: an upgrade happens completely or not at all, and other processes opening the same old catalog wait for it and then go on.
+- Before migrating an existing catalog, Symbolon writes a copy next to it: `<file>.v<old version>.bak` (`VACUUM INTO`). It is written as `<file>.v<old version>.bak.tmp` and renamed when complete. An existing backup is never overwritten: the next one is `<file>.v<old version>.2.bak`, then `.3.bak`.
 - A build refuses a catalog with a newer `user_version` than it knows, and any SQLite file without Symbolon's `application_id`.
 - Every released schema version has a fixture, `crates/symbolon-core/tests/fixtures/schema/vN.sqlite`. Tests open each fixture with the current code and check that its data survives migration. After adding a migration, run `just schema-fixture` once; never regenerate a released fixture.
 - Never edit a released migration; fix forward with a new one.

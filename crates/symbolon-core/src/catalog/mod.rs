@@ -19,7 +19,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension as _, TransactionBehavior, params,
@@ -41,6 +41,8 @@ use crate::pathkey::{self, PathEncoding};
 pub const APPLICATION_ID: i32 = 0x5359_4D42;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long to wait for another process to back up and upgrade a large catalog.
+const UPGRADE_TIMEOUT: Duration = Duration::from_mins(10);
 const MAX_LABEL_CHARS: usize = 64;
 
 /// Errors from opening or changing the catalog.
@@ -119,13 +121,15 @@ impl Catalog {
     /// [`SCHEMA_VERSION`] if it is older.
     ///
     /// Before migrating an existing catalog, a copy is written next to it as
-    /// `<file>.v<old version>.bak`.
+    /// `<file>.v<old version>.bak`, or `<file>.v<old version>.<n>.bak` if there is one already.
+    /// If another process is upgrading the catalog, this waits for it.
     ///
     /// # Errors
     ///
     /// - [`CatalogError::NotSymbolon`] if the file is not a Symbolon catalog.
     /// - [`CatalogError::TooNew`] if a newer Symbolon wrote it.
     /// - [`CatalogError::Sqlite`] for database errors, for example a missing parent directory.
+    /// - [`CatalogError::Io`] if the backup cannot be written; the catalog is then unchanged.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CatalogError> {
         let path = path.as_ref().to_path_buf();
         // SQLite would create it with the umask's permissions; catalogs list private files.
@@ -325,11 +329,31 @@ impl Catalog {
 
 fn configure(conn: &Connection) -> rusqlite::Result<()> {
     conn.busy_timeout(BUSY_TIMEOUT)?;
-    // WAL is persistent once set; repeating it is cheap and repairs a catalog copied without it.
-    let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    enable_wal(conn)?;
     conn.pragma_update(None, "foreign_keys", true)?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     Ok(())
+}
+
+/// WAL is persistent once set; repeating it is cheap and repairs a catalog copied without it.
+fn enable_wal(conn: &Connection) -> rusqlite::Result<()> {
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    loop {
+        match conn.query_row("PRAGMA journal_mode = WAL", [], |row| {
+            row.get::<_, String>(0)
+        }) {
+            // SQLite reports this at once, without the busy timeout, when another connection
+            // is making the same switch.
+            Err(e) if is_busy(&e) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result.map(drop),
+        }
+    }
+}
+
+fn is_busy(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
 }
 
 fn not_a_database(error: rusqlite::Error, path: &Path) -> CatalogError {
@@ -342,6 +366,43 @@ fn not_a_database(error: rusqlite::Error, path: &Path) -> CatalogError {
 }
 
 fn migrate(conn: &mut Connection, path: &Path) -> Result<(), CatalogError> {
+    // One transaction, so that every check sees the same state of the file.
+    let tx = conn.transaction()?;
+    let version = schema_version(&tx, path)?;
+    tx.finish()?;
+    if version == SCHEMA_VERSION {
+        return Ok(());
+    }
+    conn.busy_timeout(UPGRADE_TIMEOUT)?;
+    // Held until the upgrade is complete, so only one process backs up and migrates.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Another process may have upgraded it while this one waited for the lock.
+    let version = schema_version(&tx, path)?;
+    if version > 0 && version < SCHEMA_VERSION {
+        back_up(path, version)?;
+    }
+    for (target, sql) in (1..).zip(schema::MIGRATIONS) {
+        if version >= target {
+            continue;
+        }
+        tx.execute_batch(sql)?;
+        if target == 1 {
+            tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES ('kind', 'catalog'), ('created_at', ?1), \
+                 ('created_by', ?2)",
+                params![now_ms().to_string(), crate::VERSION],
+            )?;
+        }
+        tx.pragma_update(None, "user_version", target)?;
+    }
+    tx.commit()?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    Ok(())
+}
+
+/// The schema version of the file, 0 if it is empty, after checking that this build can use it.
+fn schema_version(conn: &Connection, path: &Path) -> Result<u32, CatalogError> {
     let application_id: i32 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
     let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     let empty: bool =
@@ -357,38 +418,62 @@ fn migrate(conn: &mut Connection, path: &Path) -> Result<(), CatalogError> {
             supported: SCHEMA_VERSION,
         });
     }
-    if version == SCHEMA_VERSION {
-        return Ok(());
+    Ok(version)
+}
+
+/// Copies the catalog to `<file>.v<version>.bak`, or `<file>.v<version>.<n>.bak` if that name is
+/// taken. The caller holds the write lock and has not changed anything yet.
+fn back_up(path: &Path, version: u32) -> Result<(), CatalogError> {
+    let sibling = |suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".v{version}{suffix}"));
+        PathBuf::from(name)
+    };
+    let failed = |source| CatalogError::Io {
+        context: format!("cannot back up {} before upgrading it", path.display()),
+        source,
+    };
+
+    // The write lock makes this name ours, so what is there was left by an interrupted upgrade.
+    let temp = sibling(".bak.tmp");
+    match std::fs::remove_file(&temp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(e)),
+        _ => {}
     }
-    if version > 0 {
-        // The name as bytes, so a non-Unicode path is not written somewhere else.
-        let mut backup = path.as_os_str().to_owned();
-        backup.push(format!(".v{version}.bak"));
-        private::create_file(Path::new(&backup)).ok();
-        conn.execute("VACUUM INTO CAST(?1 AS TEXT)", [backup.as_encoded_bytes()])?;
-    }
-    for (index, sql) in schema::MIGRATIONS.iter().enumerate() {
-        let target = u32::try_from(index + 1)
-            .map_err(|_| CatalogError::Corrupt("too many migrations".into()))?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Re-read under the write lock: another process may have migrated meanwhile.
-        let current: u32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if current >= target {
-            continue;
+    private::create_file(&temp).map_err(failed)?;
+    let mut temp = tempfile::TempPath::try_from_path(temp).map_err(failed)?;
+
+    // A second connection, because VACUUM cannot run inside the caller's transaction.
+    let reader = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    reader.busy_timeout(BUSY_TIMEOUT)?;
+    // The name as bytes, so a non-Unicode path is not written somewhere else.
+    reader.execute(
+        "VACUUM INTO CAST(?1 AS TEXT)",
+        [temp.as_os_str().as_encoded_bytes()],
+    )?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&temp)
+        .and_then(|file| file.sync_all())
+        .map_err(failed)?;
+
+    let mut number = 1_u32;
+    loop {
+        let backup = if number == 1 {
+            sibling(".bak")
+        } else {
+            sibling(&format!(".{number}.bak"))
+        };
+        match temp.persist_noclobber(backup) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => temp = e.path,
+            Err(e) => return Err(failed(e.error)),
         }
-        tx.execute_batch(sql)?;
-        if target == 1 {
-            tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-            tx.execute(
-                "INSERT INTO meta (key, value) VALUES ('kind', 'catalog'), ('created_at', ?1), \
-                 ('created_by', ?2)",
-                params![now_ms().to_string(), crate::VERSION],
-            )?;
-        }
-        tx.pragma_update(None, "user_version", target)?;
-        tx.commit()?;
+        number += 1;
     }
-    Ok(())
 }
 
 fn validate_label(label: &str) -> Result<(), CatalogError> {
