@@ -6,6 +6,7 @@
 //! plan from a [`Comparison`](crate::compare::Comparison), and reads, ticks and discards it.
 
 mod build;
+mod choices;
 #[cfg(feature = "exec")]
 pub(crate) mod journal;
 
@@ -30,6 +31,7 @@ use crate::query::{Cursor, Page, PageOf, next_cursor};
 
 pub(crate) use self::build::overlapping;
 pub use self::build::{PlanOptions, PlanRows, Tick};
+pub(crate) use self::choices::delete_drafts;
 
 /// Errors from making, reading or editing plans.
 #[derive(Debug, thiserror::Error)]
@@ -264,6 +266,15 @@ impl ActionStatus {
         Self::Displacing,
         Self::Publishing,
     ];
+
+    /// Started and not finished: something of it may be on the disk.
+    #[cfg(feature = "exec")]
+    pub(crate) const HALFWAY: [Self; 4] = [
+        Self::Started,
+        Self::Copied,
+        Self::Displacing,
+        Self::Publishing,
+    ];
 }
 
 /// What to know about an [`Action`]: why it is unticked, or what the problem is.
@@ -404,6 +415,10 @@ pub struct PlanHeader {
     pub finished_at: Option<SystemTime>,
     /// The sides, in the order of the comparison it was made from.
     pub sides: Vec<PlanSide>,
+    /// The saved comparison whose run made it, with its name.
+    pub job: Option<(JobId, String)>,
+    /// It was given up on before it was finished.
+    pub closed: bool,
 }
 
 /// A plan without its actions.
@@ -428,6 +443,10 @@ pub struct PlanInfo {
     pub sides: Vec<PlanSide>,
     /// Totals per backup and kind; kinds without actions are left out.
     pub totals: Vec<PlanTotals>,
+    /// The saved comparison whose run made it, with its name.
+    pub job: Option<(JobId, String)>,
+    /// It was given up on before it was finished.
+    pub closed: bool,
 }
 
 /// Which actions [`Plans::actions`], [`Plans::count`] and [`Plans::tick`] consider. The default is
@@ -555,8 +574,9 @@ impl Plans {
     pub fn headers(&self, page: &Page) -> Result<PageOf<PlanHeader>, PlanError> {
         let after = parse_cursor(page)?.unwrap_or(i64::MAX);
         let mut stmt = self.conn.prepare_cached(
-            "SELECT id, created_at, status, finished_at FROM plans
-             WHERE id < ?1 ORDER BY id DESC LIMIT ?2 OFFSET ?3",
+            "SELECT p.id, p.created_at, status, finished_at, closed, j.id, j.name
+             FROM plans p LEFT JOIN jobs j ON j.id = p.job_id
+             WHERE p.id < ?1 ORDER BY p.id DESC LIMIT ?2 OFFSET ?3",
         )?;
         let rows = stmt.query_map(
             params![after, page.effective_limit(), page.skip()?],
@@ -566,18 +586,22 @@ impl Plans {
                     row.get::<_, i64>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, Option<i64>>(3)?,
+                    row.get(4)?,
+                    job_from_row(row, 5)?,
                 ))
             },
         )?;
         let items = rows
             .map(|row| {
-                let (id, created_at, status, finished_at) = row?;
+                let (id, created_at, status, finished_at, closed, job) = row?;
                 Ok(PlanHeader {
                     id,
                     created_at: ms_to_system_time(created_at),
                     status: status.parse()?,
                     finished_at: finished_at.map(ms_to_system_time),
                     sides: self.sides(id)?,
+                    job,
+                    closed,
                 })
             })
             .collect::<Result<Vec<_>, PlanError>>()?;
@@ -603,11 +627,12 @@ impl Plans {
     /// [`PlanError::NotFound`], a database error, or [`CatalogError::Corrupt`] for unreadable
     /// rows.
     pub fn get(&self, id: PlanId) -> Result<PlanInfo, PlanError> {
-        let (created_at, status, run_id, finished_at, hash_algo, permissions) = self
+        let (created_at, status, run_id, finished_at, hash_algo, permissions, closed, job) = self
             .conn
             .prepare_cached(
-                "SELECT created_at, status, run_id, finished_at, hash_algo, permissions
-                 FROM plans WHERE id = ?1",
+                "SELECT p.created_at, status, run_id, finished_at, hash_algo, p.permissions, closed,
+                     j.id, j.name
+                 FROM plans p LEFT JOIN jobs j ON j.id = p.job_id WHERE p.id = ?1",
             )?
             .query_row([id.0], |row| {
                 Ok((
@@ -617,6 +642,8 @@ impl Plans {
                     row.get::<_, Option<i64>>(3)?,
                     row.get::<_, String>(4)?,
                     row.get(5)?,
+                    row.get(6)?,
+                    job_from_row(row, 7)?,
                 ))
             })
             .optional()?
@@ -631,6 +658,8 @@ impl Plans {
             permissions,
             sides: self.sides(id)?,
             totals: self.totals(id)?,
+            job,
+            closed,
         })
     }
 
@@ -866,22 +895,14 @@ impl Plans {
     }
 }
 
-/// Deletes the drafts of a saved comparison. The highest number is remembered, so no later plan
-/// gets one that someone may be about to approve.
-pub(crate) fn delete_drafts(tx: &Transaction<'_>, job: JobId) -> rusqlite::Result<()> {
-    tx.execute(
-        "INSERT INTO meta (key, value)
-         SELECT 'last_plan', max(id) FROM plans WHERE job_id = ?1 AND status = 'draft'
-         HAVING max(id) IS NOT NULL
-         ON CONFLICT (key) DO UPDATE
-             SET value = max(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))",
-        [job.get()],
-    )?;
-    tx.execute(
-        "DELETE FROM plans WHERE job_id = ?1 AND status = 'draft'",
-        [job.get()],
-    )?;
-    Ok(())
+/// The id and name of a saved comparison from two columns starting at `first`.
+fn job_from_row(
+    row: &rusqlite::Row<'_>,
+    first: usize,
+) -> rusqlite::Result<Option<(JobId, String)>> {
+    let id: Option<i64> = row.get(first)?;
+    let name: Option<String> = row.get(first + 1)?;
+    Ok(id.map(JobId::from_i64).zip(name))
 }
 
 /// What is needed to read a plan's actions besides their rows.

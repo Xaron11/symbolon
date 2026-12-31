@@ -1,0 +1,6 @@
+---
+source: crates/symbolon-cli/tests/cli/job.rs
+expression: run.stdout
+---
+NAME  OUTCOME  PLAN  TICKED  TO COPY  PROBLEMS  SKIPPED
+images  planned  1  4  30 B  0  -

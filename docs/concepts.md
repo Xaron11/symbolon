@@ -116,6 +116,10 @@ Nothing is deleted. Removed files and old versions move to `.symbolon/quarantine
 
 Every step is recorded before it is taken. A plan that was interrupted can be continued, or **undone**: old versions, moved and removed files return to their places, what was copied goes to quarantine, and folders the plan created are removed if they are empty.
 
+## Saved comparisons
+
+A **saved comparison** keeps what to compare and how: the locations, what each is for (source, backup or only compared) and settings. The CLI calls it a **job**. Running it scans the locations, compares them and leaves a plan, which replaces the one that waited for review. What you ticked or unticked there is kept for files that did not change. A run never changes files, so it can be scheduled ([ADR-0029](adr/0029-saved-comparisons.md)).
+
 ## Location ID
 
 A network share or a drive without a device ID cannot be told apart from an empty folder left in its place. So before it is first written to, you confirm that the folder is the right one, and Symbolon leaves a random ID in `.symbolon/location.json`. From then on the location is only recognized where that ID is.

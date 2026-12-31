@@ -99,17 +99,24 @@ fn filter(args: &DiffArgs) -> RowFilter {
     filter
 }
 
-/// Hashes what the comparison needs, with progress on stderr; Ctrl-C stops it, keeping what
-/// was hashed.
-pub(super) fn resolve(
-    cmp: &mut Comparison,
+/// Shows how hashing for a comparison goes.
+pub(super) struct Hashing {
     quiet: bool,
     verbose: bool,
-) -> anyhow::Result<ResolveSummary> {
-    let mut progress = Progress::new(quiet);
-    let mut total = (0, 0);
-    cmp.stop_when(interrupt::requested);
-    let summary = cmp.resolve(&ScanOptions::default(), |event| {
+    /// Files and bytes to hash in the current location.
+    total: (u64, u64),
+}
+
+impl Hashing {
+    pub(super) const fn new(quiet: bool, verbose: bool) -> Self {
+        Self {
+            quiet,
+            verbose,
+            total: (0, 0),
+        }
+    }
+
+    pub(super) fn show(&mut self, progress: &mut Progress, event: ResolveEvent) {
         match event {
             ResolveEvent::Hashing {
                 label,
@@ -117,7 +124,7 @@ pub(super) fn resolve(
                 bytes,
                 ..
             } => {
-                total = (files, bytes);
+                self.total = (files, bytes);
                 progress.show(&format!(
                     "{label}: hashing {files} files, {}",
                     output::size(bytes)
@@ -129,11 +136,11 @@ pub(super) fn resolve(
                 bytes,
             } => progress.show(&format!(
                 "{label}: hashing {files}/{} files, {} of {}",
-                total.0,
+                self.total.0,
                 output::size(bytes),
-                output::size(total.1)
+                output::size(self.total.1)
             )),
-            ResolveEvent::Warning { label, warning } if verbose && !quiet => {
+            ResolveEvent::Warning { label, warning } if self.verbose && !self.quiet => {
                 progress.clear();
                 let path = warning
                     .path
@@ -146,12 +153,27 @@ pub(super) fn resolve(
                     warning.kind
                 );
             }
-            ResolveEvent::Unreachable { label, reason } if !quiet => {
+            ResolveEvent::Unreachable { label, reason } if !self.quiet => {
                 progress.clear();
                 eprintln!("warning: {label} cannot be read ({reason}); its rows stay unverified");
             }
             _ => {}
         }
+    }
+}
+
+/// Hashes what the comparison needs, with progress on stderr; Ctrl-C stops it, keeping what
+/// was hashed.
+pub(super) fn resolve(
+    cmp: &mut Comparison,
+    quiet: bool,
+    verbose: bool,
+) -> anyhow::Result<ResolveSummary> {
+    let mut progress = Progress::new(quiet);
+    let mut hashing = Hashing::new(quiet, verbose);
+    cmp.stop_when(interrupt::requested);
+    let summary = cmp.resolve(&ScanOptions::default(), |event| {
+        hashing.show(&mut progress, event);
         if interrupt::requested() {
             ControlFlow::Break(())
         } else {
@@ -207,13 +229,8 @@ fn category_label(row: &Row) -> String {
     }
 }
 
-fn table(
-    out: &mut impl Write,
-    cmp: &Comparison,
-    summary: &Summary,
-    filter: &RowFilter,
-    summary_only: bool,
-) -> anyhow::Result<()> {
+/// Rows, entries and bytes of each category that has any.
+pub(super) fn totals_table(out: &mut impl Write, summary: &Summary) -> io::Result<()> {
     let totals = Category::ALL
         .into_iter()
         .filter_map(|category| {
@@ -232,7 +249,17 @@ fn table(
         out,
         &["CATEGORY", "ROWS", "ENTRIES", "SIZE"],
         totals.into_iter(),
-    )?;
+    )
+}
+
+fn table(
+    out: &mut impl Write,
+    cmp: &Comparison,
+    summary: &Summary,
+    filter: &RowFilter,
+    summary_only: bool,
+) -> anyhow::Result<()> {
+    totals_table(out, summary)?;
     if summary_only {
         return Ok(());
     }
@@ -292,7 +319,7 @@ struct TotalsRecord {
 }
 
 /// Every category in order, zeros included.
-struct SummaryRecord<'a>(&'a Summary);
+pub(super) struct SummaryRecord<'a>(pub(super) &'a Summary);
 
 impl Serialize for SummaryRecord<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

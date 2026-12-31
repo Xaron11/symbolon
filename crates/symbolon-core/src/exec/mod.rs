@@ -22,9 +22,9 @@ use std::thread::JoinHandle;
 
 use crossbeam_channel::Receiver;
 
-use crate::catalog::{Catalog, CatalogError, Location, Whereabouts};
+use crate::catalog::{Catalog, CatalogError, Location, LocationId, Whereabouts};
 use crate::plan::journal::{Journal, Mode, Pending, Stamp};
-use crate::plan::{ActionStatus, PlanError, PlanId, PlanInfo, PlanStatus, PlanTotals, Plans};
+use crate::plan::{ActionStatus, PlanError, PlanId, PlanInfo, PlanStatus, PlanTotals, Plans, Role};
 use crate::scan::Control;
 use crate::scan::lock::LocationLock;
 
@@ -128,6 +128,8 @@ pub enum Checkpoint {
     /// A folder that the plan created is about to be removed if it is empty. The label is that of
     /// the backup.
     RemovingFolder,
+    /// What closed plans left halfway in the backup is about to be settled.
+    Settling,
     /// Every action was handled, but the plan is not marked as finished. The label is empty.
     Finishing,
 }
@@ -318,28 +320,7 @@ fn launch(
     let plans = Plans::open(catalog)?;
     let (info, pending) = startable(&plans, &journal, plan, mode)?;
 
-    // Several folders of one location share its lock and take turns.
-    let mut backups: Vec<Vec<Place>> = Vec::new();
-    let mut locks = Vec::new();
-    for side in &pending {
-        let place = Place::find(catalog, &info, side.side)?;
-        if let Some(places) = backups
-            .iter_mut()
-            .find(|places| places.iter().any(|p| p.location.id == place.location.id))
-        {
-            places.push(place);
-            continue;
-        }
-        let label = &place.location.label;
-        if needs_confirmation(&place.location) && !options.confirmed.contains(label) {
-            return Err(ExecError::NeedsConfirmation {
-                label: label.clone(),
-                root: place.root,
-            });
-        }
-        locks.push(place.lock(catalog)?);
-        backups.push(vec![place]);
-    }
+    let (mut backups, locks) = lock_backups(catalog, &info, &pending, &options)?;
     let sources = match mode {
         Mode::Apply => journal.sources(plan)?,
         Mode::Undo => Vec::new(),
@@ -349,7 +330,13 @@ fn launch(
         .map(|side| Place::find(catalog, &info, side))
         .collect::<Result<Vec<_>, _>>()?;
     // Another process may have dealt with the plan just before the locks were taken.
-    let (info, pending) = startable(&plans, &journal, plan, mode)?;
+    let (info, mut pending) = startable(&plans, &journal, plan, mode)?;
+    pending.retain(|left| {
+        backups
+            .iter()
+            .flatten()
+            .any(|place| place.side == left.side)
+    });
 
     if mode == Mode::Apply {
         for place in backups.iter_mut().flatten() {
@@ -409,6 +396,51 @@ fn launch(
     })
 }
 
+/// The backups with something left, grouped by location, and the lock of each location.
+fn lock_backups(
+    catalog: &Catalog,
+    info: &PlanInfo,
+    pending: &[Pending],
+    options: &ExecOptions,
+) -> Result<(Vec<Vec<Place>>, Vec<LocationLock>), ExecError> {
+    // Several folders of one location share its lock and take turns.
+    let mut backups: Vec<Vec<Place>> = Vec::new();
+    let mut locks = Vec::new();
+    let mut missing = None;
+    for side in pending {
+        let place = match Place::find(catalog, info, side.side) {
+            // A closed plan goes on where it can, because the rest may never come back.
+            Err(error @ ExecError::NotHere { .. }) if info.closed => {
+                missing = Some(error);
+                continue;
+            }
+            place => place?,
+        };
+        if let Some(places) = backups
+            .iter_mut()
+            .find(|places| places.iter().any(|p| p.location.id == place.location.id))
+        {
+            places.push(place);
+            continue;
+        }
+        let label = &place.location.label;
+        if needs_confirmation(&place.location) && !options.confirmed.contains(label) {
+            return Err(ExecError::NeedsConfirmation {
+                label: label.clone(),
+                root: place.root,
+            });
+        }
+        locks.push(lock(catalog, &place.location)?);
+        backups.push(vec![place]);
+    }
+    if backups.is_empty()
+        && let Some(error) = missing
+    {
+        return Err(error);
+    }
+    Ok((backups, locks))
+}
+
 impl Executor {
     /// What [`Executor::start`] would still do for `plan`: nothing for a plan that cannot be applied,
     /// and nothing on backups that were removed from the catalog.
@@ -437,8 +469,47 @@ impl Executor {
         Ok(Journal::open(catalog)?.left(plan, Mode::Undo)?)
     }
 
+    /// Gives up on finishing a plan that stopped early, for example because a drive is lost. What
+    /// was done stays and what was not started is skipped, so the plan no longer keeps others from
+    /// being made. It can still be undone, on the backups that are there.
+    ///
+    /// A file that was being written is dealt with before the next plan writes to its backup. A
+    /// plan that was being undone stays so, and undoing it can be continued.
+    ///
+    /// # Errors
+    ///
+    /// [`ExecError::NothingToDo`] for a plan that did not stop halfway or is closed already,
+    /// [`ExecError::Busy`] while it runs, [`ExecError::Io`] if a backup's lock file cannot be
+    /// used, or a catalog error.
+    pub fn close(catalog: &Catalog, plan: PlanId) -> Result<(), ExecError> {
+        let journal = Journal::open(catalog)?;
+        let plans = Plans::open(catalog)?;
+        let stopped = || -> Result<PlanInfo, ExecError> {
+            journal.finish()?;
+            let info = plans.get(plan)?;
+            let halfway = matches!(info.status, PlanStatus::Applying | PlanStatus::Undoing);
+            if halfway && !info.closed {
+                Ok(info)
+            } else {
+                Err(ExecError::NothingToDo)
+            }
+        };
+        let info = stopped()?;
+        let mut locked: Vec<(LocationId, LocationLock)> = Vec::new();
+        for side in info.sides.iter().filter(|side| side.role == Role::Backup) {
+            let Some(id) = side.location else { continue };
+            if locked.iter().all(|(other, _)| *other != id) {
+                let location = catalog.location(&side.label)?;
+                locked.push((id, lock(catalog, &location)?));
+            }
+        }
+        // It may have been finished just before the locks were taken.
+        stopped()?;
+        Ok(journal.close(plan)?)
+    }
+
     /// Plans that were started and have actions left, newest first: they stopped early, or are
-    /// being applied right now. [`Executor::start`] continues them.
+    /// being applied right now. [`Executor::start`] continues them. Closed ones are left out.
     ///
     /// # Errors
     ///
@@ -495,6 +566,18 @@ fn startable(
     Ok((info, pending))
 }
 
+fn lock(catalog: &Catalog, location: &Location) -> Result<LocationLock, ExecError> {
+    let label = &location.label;
+    LocationLock::try_acquire(catalog, location)
+        .map_err(|source| ExecError::Io {
+            context: format!("cannot lock location {label:?}"),
+            source,
+        })?
+        .ok_or_else(|| ExecError::Busy {
+            label: label.clone(),
+        })
+}
+
 /// A side of the plan and where its files are.
 #[derive(Debug)]
 struct Place {
@@ -526,18 +609,6 @@ impl Place {
                 whereabouts,
             }),
         }
-    }
-
-    fn lock(&self, catalog: &Catalog) -> Result<LocationLock, ExecError> {
-        let label = &self.location.label;
-        LocationLock::try_acquire(catalog, &self.location)
-            .map_err(|source| ExecError::Io {
-                context: format!("cannot lock location {label:?}"),
-                source,
-            })?
-            .ok_or_else(|| ExecError::Busy {
-                label: label.clone(),
-            })
     }
 
     /// Why the files are no longer where they were found; `None` if they are.

@@ -3,20 +3,22 @@
 mod run;
 mod show;
 
+use anyhow::{Context as _, anyhow, bail};
 use serde::Serialize;
 use symbolon_core::catalog::Catalog;
 use symbolon_core::compare::{CompareOptions, Comparison, Side};
-use symbolon_core::exec::Executor;
+use symbolon_core::exec::{ExecError, Executor};
+use symbolon_core::job::{JobError, Jobs};
 use symbolon_core::pathkey::KeyOptions;
 use symbolon_core::plan::{
-    ActionFilter, ActionKind, PlanError, PlanId, PlanInfo, PlanOptions, PlanSide, Plans, Role,
-    Selection,
+    ActionFilter, ActionKind, PlanError, PlanId, PlanInfo, PlanOptions, PlanSide, PlanStatus,
+    Plans, Role, Selection,
 };
 use symbolon_core::query::Page;
 
 use super::{diff, follow, open_catalog};
 use crate::cli::{Global, PlanCommand, PlanCreateArgs, TickArgs, Which};
-use crate::exit::Exit;
+use crate::exit::{Exit, Refused};
 use crate::interrupt;
 use crate::output::{self, Record};
 
@@ -26,8 +28,8 @@ pub(super) fn run(global: &Global, command: &PlanCommand) -> anyhow::Result<Exit
     match command {
         PlanCommand::Create(args) => create(global, &catalog, &plans, args),
         PlanCommand::List => list(global, &plans),
-        PlanCommand::Show { id, which } => {
-            let info = plans.get(PlanId::from_i64(*id))?;
+        PlanCommand::Show { plan, which } => {
+            let info = plans.get(newest(&catalog, &plans, plan)?)?;
             let shown = show::Shown {
                 info: &info,
                 totals: &info.totals,
@@ -36,26 +38,85 @@ pub(super) fn run(global: &Global, command: &PlanCommand) -> anyhow::Result<Exit
             show::print(global.format(), &catalog, &plans, &shown, &filter(which))?;
             Ok(Exit::Success)
         }
-        PlanCommand::Tick(args) => tick(global, &plans, args, true),
-        PlanCommand::Untick(args) => tick(global, &plans, args, false),
-        PlanCommand::Apply { id, apply, yes } => {
-            let info = plans.get(PlanId::from_i64(*id))?;
+        PlanCommand::Tick(args) => tick(global, &catalog, &plans, args, true),
+        PlanCommand::Untick(args) => tick(global, &catalog, &plans, args, false),
+        PlanCommand::Apply { plan, apply, yes } => {
+            let info = plans.get(newest(&catalog, &plans, plan)?)?;
             if *apply {
                 run::apply(global, &catalog, &plans, &info, *yes)
             } else {
                 run::dry_run(global, &catalog, &plans, &info)
             }
         }
-        PlanCommand::Undo { id, yes } => {
-            let info = plans.get(PlanId::from_i64(*id))?;
+        PlanCommand::Undo { plan, yes } => {
+            let info = plans.get(newest_started(&catalog, &plans, plan)?)?;
             run::undo(global, &catalog, &plans, &info, *yes)
         }
-        PlanCommand::Discard { id } => {
-            plans.discard(PlanId::from_i64(*id))?;
+        PlanCommand::Close { plan } => {
+            let id = newest_started(&catalog, &plans, plan)?;
+            Executor::close(&catalog, id).map_err(|error| match error {
+                ExecError::NothingToDo => anyhow!("plan {id} did not stop halfway"),
+                error => error.into(),
+            })?;
+            if !global.quiet {
+                eprintln!(
+                    "plan {id} closed; `symbolon plan undo {id}` can still take back what it did"
+                );
+            }
+            Ok(Exit::Success)
+        }
+        PlanCommand::Discard { plan } => {
+            let id = newest(&catalog, &plans, plan)?;
+            plans.discard(id)?;
             if !global.quiet {
                 eprintln!("plan {id} discarded");
             }
             Ok(Exit::Success)
+        }
+    }
+}
+
+/// A plan by its number. Names of saved comparisons are never only digits.
+fn number(text: &str) -> anyhow::Result<Option<PlanId>> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Ok(None);
+    }
+    Ok(Some(PlanId::from_i64(
+        text.parse().with_context(|| format!("no plan {text}"))?,
+    )))
+}
+
+/// The plan that `text` stands for: its number, or a saved comparison for its newest one.
+fn newest(catalog: &Catalog, plans: &Plans, text: &str) -> anyhow::Result<PlanId> {
+    if let Some(id) = number(text)? {
+        return Ok(id);
+    }
+    let job = Jobs::open(catalog)?.get(text)?;
+    plans
+        .of_job(job.id)?
+        .with_context(|| format!("{text:?} has no plan; make one with `symbolon job run {text}`"))
+}
+
+/// Like [`newest`], but of a saved comparison the newest plan that was started: a run since then may
+/// have left one that waits.
+fn newest_started(catalog: &Catalog, plans: &Plans, text: &str) -> anyhow::Result<PlanId> {
+    if let Some(id) = number(text)? {
+        return Ok(id);
+    }
+    let job = Jobs::open(catalog)?.get(text)?;
+    let mut page = Page::first(100);
+    loop {
+        let result = plans.headers(&page)?;
+        let started = result.items.iter().find(|plan| {
+            plan.job.as_ref().is_some_and(|(id, _)| *id == job.id)
+                && !matches!(plan.status, PlanStatus::Draft | PlanStatus::Discarded)
+        });
+        match (started, result.next) {
+            (Some(plan), _) => return Ok(plan.id),
+            (None, Some(cursor)) => page = Page::after(cursor, 100),
+            (None, None) => {
+                bail!("{text:?} has no plan that was started, so there is none to undo or close")
+            }
         }
     }
 }
@@ -145,11 +206,17 @@ fn filter(which: &Which) -> ActionFilter {
         .under(which.under.as_deref().unwrap_or_default())
 }
 
-fn tick(global: &Global, plans: &Plans, args: &TickArgs, ticked: bool) -> anyhow::Result<Exit> {
-    let id = PlanId::from_i64(args.id);
+fn tick(
+    global: &Global,
+    catalog: &Catalog,
+    plans: &Plans,
+    args: &TickArgs,
+    ticked: bool,
+) -> anyhow::Result<Exit> {
+    let id = newest(catalog, plans, &args.plan)?;
     let changed = plans.tick(id, &Selection::Matching(filter(&args.which)), ticked)?;
     let record = TickRecord {
-        plan: args.id,
+        plan: id.get(),
         changed,
     };
     output::list(global.format(), "ticked", &[record])?;
@@ -162,6 +229,19 @@ const fn kind_name(kind: ActionKind) -> &'static str {
     match kind {
         ActionKind::Quarantine => "remove",
         kind => kind.name(),
+    }
+}
+
+/// What to do about a plan of a saved comparison that keeps it from being run or removed.
+pub(super) fn unfinished(error: JobError) -> anyhow::Error {
+    match error {
+        JobError::UnfinishedPlan { name, plan } => Refused(format!(
+            "plan {plan} of {name:?} is not finished; finish it with \
+             `symbolon plan apply {plan} --apply`, take it back with `symbolon plan undo {plan}`, \
+             or give up on the rest with `symbolon plan close {plan}`"
+        ))
+        .into(),
+        error => error.into(),
     }
 }
 
@@ -180,7 +260,7 @@ fn side_name(side: &PlanSide) -> String {
 
 /// A plan in a list.
 #[derive(Debug, Serialize)]
-struct PlanRecord {
+pub(super) struct PlanRecord {
     id: i64,
     status: &'static str,
     created_at: String,
@@ -190,15 +270,19 @@ struct PlanRecord {
     /// Separated by `, `.
     backups: String,
     actions: u64,
-    ticked: u64,
+    pub(super) ticked: u64,
     /// Size of the ticked files to copy.
-    copy_bytes: u64,
+    pub(super) copy_bytes: u64,
     /// Differences that the plan cannot settle; part of `actions`.
     problems: u64,
+    /// The saved comparison whose run made it.
+    job: Option<String>,
+    /// It was given up on before it was finished.
+    closed: bool,
 }
 
 impl PlanRecord {
-    fn new(info: &PlanInfo) -> Self {
+    pub(super) fn new(info: &PlanInfo) -> Self {
         let names = |role| -> Vec<String> {
             let sides = info.sides.iter().filter(|side| side.role == role);
             sides.map(side_name).collect()
@@ -214,6 +298,8 @@ impl PlanRecord {
             ticked: 0,
             copy_bytes: 0,
             problems: 0,
+            job: info.job.as_ref().map(|(_, name)| name.clone()),
+            closed: info.closed,
         };
         for total in &info.totals {
             record.actions += total.totals.actions;
@@ -241,16 +327,22 @@ impl Record for PlanRecord {
         "ticked",
         "copy_bytes",
         "problems",
+        "job",
+        "closed",
     ];
     const HEADERS: &'static [&'static str] = &[
         "PLAN", "STATUS", "CREATED", "SOURCE", "BACKUPS", "CHANGES", "TICKED", "TO COPY",
-        "PROBLEMS",
+        "PROBLEMS", "SAVED AS",
     ];
 
     fn cells(&self) -> Vec<String> {
         vec![
             self.id.to_string(),
-            self.status.to_owned(),
+            if self.closed {
+                format!("{} (closed)", self.status)
+            } else {
+                self.status.to_owned()
+            },
             self.created_at.clone(),
             self.source.clone(),
             self.backups.clone(),
@@ -258,6 +350,7 @@ impl Record for PlanRecord {
             self.ticked.to_string(),
             output::size(self.copy_bytes),
             self.problems.to_string(),
+            self.job.clone().unwrap_or_else(|| "-".to_owned()),
         ]
     }
 }
@@ -295,6 +388,8 @@ mod tests {
             ticked: 0,
             copy_bytes: 0,
             problems: 0,
+            job: None,
+            closed: false,
         });
         output::assert_fields(&TickRecord {
             plan: 0,

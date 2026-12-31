@@ -15,8 +15,8 @@ use super::{
 };
 use crate::catalog::Catalog;
 use crate::hash::HashAlgo;
-use crate::plan::journal::{Journal, Mode};
-use crate::plan::{Action, ActionFilter, ActionStatus, PlanError, PlanId, Plans};
+use crate::plan::journal::{CLOSED, Journal, Mode};
+use crate::plan::{Action, ActionFilter, ActionStatus, PlanError, PlanId, PlanStatus, Plans};
 use crate::query::Page;
 use crate::scan::Control;
 
@@ -79,6 +79,12 @@ impl Run {
                 .iter()
                 .map(|places| {
                     scope.spawn(move || {
+                        // Before anything else is written there.
+                        if let Some(place) = places.first()
+                            && let Err(error) = self.settle_closed(place)
+                        {
+                            return vec![Err(error)];
+                        }
                         let sides = places.iter().map(|place| Side::new(self, place).work());
                         sides.collect::<Vec<_>>()
                     })
@@ -113,6 +119,49 @@ impl Run {
         Journal::open(&self.catalog)?.finish()?;
         self.report(true);
         Ok(total)
+    }
+
+    /// Settles what closed plans left halfway in the location of `place`. What cannot be settled
+    /// now is left for the next time.
+    fn settle_closed(&self, place: &Place) -> Result<(), ExecError> {
+        let mut journal = Journal::open(&self.catalog)?;
+        let halfway = journal.closed_halfway(place.location.id)?;
+        if halfway.is_empty() {
+            return Ok(());
+        }
+        if let Err(Stop::Crashed) = Side::new(self, place).checkpoint(Checkpoint::Settling) {
+            return Err(ExecError::Panicked);
+        }
+        let plans = Plans::open(&self.catalog)?;
+        for (plan, side) in halfway.into_iter().filter(|(plan, _)| *plan != self.plan) {
+            let info = plans.get(plan)?;
+            let run = Self {
+                mode: Mode::Apply,
+                catalog: self.catalog.clone(),
+                plan,
+                id: info.run_id.unwrap_or_default(),
+                algo: info.hash_algo,
+                permissions: info.permissions,
+                sources: Vec::new(),
+                options: ExecOptions::default(),
+                control: Arc::clone(&self.control),
+                // Nobody waits for news of that plan.
+                events: crossbeam_channel::bounded(0).0,
+                progress: Progress::default(),
+            };
+            let place = Place {
+                side,
+                location: place.location.clone(),
+                root: place.root.clone(),
+            };
+            let (status, detail) = if info.status == PlanStatus::Undoing {
+                (ActionStatus::Planned, None)
+            } else {
+                (ActionStatus::Skipped, Some(CLOSED))
+            };
+            Side::new(&run, &place).settle_all(&plans, &mut journal, status, detail)?;
+        }
+        Ok(journal.finish()?)
     }
 
     fn emit(&self, event: ExecEvent) {
@@ -191,6 +240,45 @@ impl Side<'_> {
             for action in &actions.items {
                 if self.turn(journal, action, summary)?.is_break() {
                     return Ok(());
+                }
+            }
+            match actions.next {
+                Some(next) => page.after = Some(next),
+                None => return Ok(()),
+            }
+        }
+    }
+
+    /// Settles the actions that are halfway; `status` is for those that turn out not to be done.
+    fn settle_all(
+        &self,
+        plans: &Plans,
+        journal: &mut Journal,
+        status: ActionStatus,
+        detail: Option<&str>,
+    ) -> Result<(), ExecError> {
+        let filter = ActionFilter::default()
+            .side(self.place.side)
+            .statuses(ActionStatus::HALFWAY);
+        let mut page = Page::first(BATCH);
+        loop {
+            let actions = plans.actions(self.run.plan, &filter, &page)?;
+            for action in &actions.items {
+                let settled = self.settle(journal, action);
+                // Where the drive was, everything looks as if it was never started.
+                if matches!(settled, Ok(Settled::Undone) | Err(Stop::Skipped(_)))
+                    && self.place.gone(&self.run.catalog).is_some()
+                {
+                    return Ok(());
+                }
+                match settled {
+                    Ok(Settled::Undone) => journal.unchanged(action.id, status, detail)?,
+                    Err(Stop::Skipped(reason)) => {
+                        journal.unchanged(action.id, ActionStatus::Skipped, Some(&reason))?;
+                    }
+                    Err(Stop::Journal(error)) => return Err(error.into()),
+                    // Done is recorded already, and anything else is tried again another time.
+                    Ok(Settled::Done(_)) | Err(_) => {}
                 }
             }
             match actions.next {

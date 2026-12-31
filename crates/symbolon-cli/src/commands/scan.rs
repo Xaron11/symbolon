@@ -107,7 +107,7 @@ fn scan_one(
     Ok(handle.wait()?)
 }
 
-fn describe(label: &str, update: &ScanProgress) -> String {
+pub(super) fn describe(label: &str, update: &ScanProgress) -> String {
     let counts = &update.counts;
     match update.phase {
         ScanPhase::Walking => format!(

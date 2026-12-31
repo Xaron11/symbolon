@@ -376,7 +376,7 @@ const NOT_A_PATH: &str = "this is not a path in the location";
 /// Finds the location and keeps scans and plans away from it.
 fn ready(catalog: &Catalog, label: &str) -> Result<(Place, LocationLock), ExecError> {
     let place = Place::at(catalog, label, 0)?;
-    let lock = place.lock(catalog)?;
+    let lock = super::lock(catalog, &place.location)?;
     Ok((place, lock))
 }
 

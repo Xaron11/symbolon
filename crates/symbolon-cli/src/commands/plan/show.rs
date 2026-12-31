@@ -275,6 +275,7 @@ struct Header<'a> {
     run_id: Option<&'a str>,
     hash_algo: String,
     permissions: bool,
+    closed: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -312,6 +313,7 @@ fn json(
         run_id: info.run_id.as_deref(),
         hash_algo: info.hash_algo.to_string(),
         permissions: info.permissions,
+        closed: info.closed,
     };
     let sides: Vec<_> = info
         .sides

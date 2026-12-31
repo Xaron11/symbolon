@@ -1,0 +1,6 @@
+---
+source: crates/symbolon-cli/tests/cli/job.rs
+expression: "env.ok(&[\"plan\", \"list\"])"
+---
+PLAN  STATUS  CREATED  SOURCE  BACKUPS  CHANGES  TICKED  TO COPY  PROBLEMS  SAVED AS
+1  draft  [TIME]  disk1  disk2, disk3  6  4  30 B  0  images

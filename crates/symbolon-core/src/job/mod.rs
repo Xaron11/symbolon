@@ -4,6 +4,8 @@
 //! stores them in the catalog. Saving checks that the sides fit together, but scans nothing and
 //! needs no drive to be connected.
 
+mod run;
+
 use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -21,7 +23,9 @@ use crate::compare::{CompareError, CompareOptions, MAX_SIDES, Side};
 use crate::ignore_set::IgnoreSet;
 use crate::pathkey::{KeyOptions, RelPath, raw_from_escaped};
 use crate::plan::{PlanError, PlanId, PlanOptions, Role, delete_drafts, names, overlapping};
-use crate::scan::lock;
+use crate::scan::{ScanError, lock};
+
+pub use self::run::{JobEvent, JobReport, Unavailable};
 
 /// Errors from saving, reading or removing saved comparisons.
 #[derive(Debug, thiserror::Error)]
@@ -55,13 +59,24 @@ pub enum JobError {
     #[error("cannot save the comparison: {0}")]
     Shape(String),
     /// A plan of the saved comparison is only partly applied or undone.
-    #[error("plan {plan} of {name:?} is not finished; continue or undo it first")]
+    #[error("plan {plan} of {name:?} is not finished; continue, undo or close it first")]
     UnfinishedPlan {
         /// The saved comparison's name.
         name: String,
         /// The plan.
         plan: PlanId,
     },
+    /// A location of the saved comparison was removed from the catalog.
+    #[error("location {label:?} of {name:?} was removed; edit the saved comparison to replace it")]
+    SideRemoved {
+        /// The saved comparison's name.
+        name: String,
+        /// The last label the location had.
+        label: String,
+    },
+    /// Scanning failed for a reason that is not about one location.
+    #[error(transparent)]
+    Scan(#[from] ScanError),
     /// The saved comparison is being run, in this process or another one.
     #[error("{0:?} is already running")]
     Running(String),
@@ -314,11 +329,13 @@ impl Jobs {
     pub fn remove(&self, id: JobId) -> Result<(), JobError> {
         let name = self.name(id)?;
         let _lock = self.lock(id, &name)?;
+        #[cfg(feature = "exec")]
+        finish_plans(&self.catalog)?;
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         if let Some(plan) = unfinished_plan(&tx, id)? {
             return Err(JobError::UnfinishedPlan { name, plan });
         }
-        delete_drafts(&tx, id)?;
+        delete_drafts(&tx, id, None)?;
         tx.execute("DELETE FROM jobs WHERE id = ?1", [id.0])?;
         tx.commit()?;
         Ok(())
@@ -478,8 +495,15 @@ fn check_shape(sides: &[(Side, Role)]) -> Result<(), JobError> {
     }
 }
 
+/// Marks plans that have nothing left as finished, so that they block nothing. Without this
+/// feature no plan is ever started.
+#[cfg(feature = "exec")]
+fn finish_plans(catalog: &Catalog) -> Result<(), JobError> {
+    Ok(crate::plan::journal::Journal::open(catalog)?.finish()?)
+}
+
 /// The plan of the saved comparison that is only partly applied or undone.
-fn unfinished_plan(conn: &Connection, id: JobId) -> rusqlite::Result<Option<PlanId>> {
+pub(crate) fn unfinished_plan(conn: &Connection, id: JobId) -> rusqlite::Result<Option<PlanId>> {
     conn.query_row(
         "SELECT id FROM plans
          WHERE job_id = ?1 AND status IN ('applying', 'undoing') AND NOT closed

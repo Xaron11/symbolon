@@ -40,6 +40,7 @@ The people it is for keep backups on local drives, pendrives and Samba shares. S
 13. **The plan's actions are the journal.** Each one records its status before the step it describes. These writes use `synchronous = FULL`, because the catalog's usual `NORMAL` can lose the last commits when the power fails. Plans stay when their location is removed from the catalog.
 14. **After a crash, the disk decides.** Recovery compares the files it finds with the states the journal recorded, and finishes or takes back the action. If they match neither, it leaves those files alone and reports what it found. Its own temporary files are removed.
 15. **Undo** works through finished actions in reverse. Files changed since then are left alone and reported. What the plan had written moves to a quarantine run of its own, named after the first with `-undo` added. Folders are recorded once the plan has created them, and undo removes those that are empty at the end. A crash between creating and recording a folder leaves it there.
+16. **A plan that cannot be finished can be closed** ([ADR-0029](0029-saved-comparisons.md)). What was done stays, what was not started is skipped, and it can still be undone on the backups that are there.
 
 ## Consequences
 

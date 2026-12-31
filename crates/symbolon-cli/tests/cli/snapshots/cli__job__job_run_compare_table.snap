@@ -1,0 +1,9 @@
+---
+source: crates/symbolon-cli/tests/cli/job.rs
+expression: "env.ok(&[\"job\", \"run\", \"images\"])"
+---
+NAME  OUTCOME  PLAN  TICKED  TO COPY  PROBLEMS  SKIPPED
+images  compared  -  0  0 B  0  -
+
+CATEGORY  ROWS  ENTRIES  SIZE
+only_in  1  1  7 B

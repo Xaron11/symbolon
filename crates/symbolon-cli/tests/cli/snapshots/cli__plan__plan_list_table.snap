@@ -2,5 +2,5 @@
 source: crates/symbolon-cli/tests/cli/plan.rs
 expression: env.ok(args)
 ---
-PLAN  STATUS  CREATED  SOURCE  BACKUPS  CHANGES  TICKED  TO COPY  PROBLEMS
-1  draft  [TIME]  src  bak  4  3  14 B  0
+PLAN  STATUS  CREATED  SOURCE  BACKUPS  CHANGES  TICKED  TO COPY  PROBLEMS  SAVED AS
+1  draft  [TIME]  src  bak  4  3  14 B  0  -

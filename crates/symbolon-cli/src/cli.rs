@@ -102,6 +102,12 @@ pub(crate) enum JobCommand {
         /// Its name
         name: String,
     },
+    /// Scan and compare a saved comparison's locations, and leave a plan to review; asks nothing
+    /// and changes no files
+    Run {
+        /// Its name
+        name: String,
+    },
     /// Change a saved comparison. What is not given stays, but a side given replaces all sides, and
     /// --ignore replaces all patterns
     Edit(JobEditArgs),
@@ -209,8 +215,8 @@ pub(crate) enum PlanCommand {
     List,
     /// Show a plan's changes
     Show {
-        /// The plan's number
-        id: i64,
+        /// The plan's number, or the name of a saved comparison for its newest plan
+        plan: String,
         #[command(flatten)]
         which: Which,
     },
@@ -220,8 +226,8 @@ pub(crate) enum PlanCommand {
     Untick(TickArgs),
     /// Show what applying a plan would do; with --apply, do it, or continue where it stopped
     Apply {
-        /// The plan's number
-        id: i64,
+        /// The plan's number, or the name of a saved comparison for its newest plan
+        plan: String,
         /// Write to the backups
         #[arg(long)]
         apply: bool,
@@ -231,16 +237,22 @@ pub(crate) enum PlanCommand {
     },
     /// Take back what applying a plan did
     Undo {
-        /// The plan's number
-        id: i64,
+        /// The plan's number, or the name of a saved comparison for the newest plan that was started
+        plan: String,
         /// Do not ask for confirmation
         #[arg(long, short)]
         yes: bool,
     },
+    /// Give up on a plan that stopped halfway, for example because a drive is lost; what was done
+    /// stays, and can still be undone
+    Close {
+        /// The plan's number, or the name of a saved comparison for the newest plan that was started
+        plan: String,
+    },
     /// Throw away a plan that was not applied
     Discard {
-        /// The plan's number
-        id: i64,
+        /// The plan's number, or the name of a saved comparison for its newest plan
+        plan: String,
     },
 }
 
@@ -289,8 +301,8 @@ pub(crate) struct Which {
 #[derive(Debug, Args)]
 #[command(group(clap::ArgGroup::new("which").required(true).multiple(true).args(["only", "under", "all"])))]
 pub(crate) struct TickArgs {
-    /// The plan's number
-    pub(crate) id: i64,
+    /// The plan's number, or the name of a saved comparison for its newest plan
+    pub(crate) plan: String,
     #[command(flatten)]
     pub(crate) which: Which,
     /// Every change
